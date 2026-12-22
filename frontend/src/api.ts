@@ -7,20 +7,41 @@ export type Agent = {
   provider: string;
   model: string;
   level: string;
+  webAccess: boolean;
   createdAt: string;
   updatedAt: string;
 };
 
-export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level'>;
+export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess'>;
 
 export type ModelOption = { id: string; name: string; levels: string[] };
 export type ProviderOption = { id: string; name: string; models: ModelOption[] };
+
+/** One web search or page read, shown as a row in the answer. */
+export type Activity = {
+  kind: 'search' | 'read';
+  query?: string;
+  url?: string;
+  state: 'running' | 'done' | 'error';
+  error?: string;
+};
+
+export type Source = { url: string; title?: string };
+
+export type StoredPart =
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'data-activity'; id: string; data: Activity }
+  | { type: 'data-sources'; id: 'sources'; data: { sources: Source[] } };
 
 export type StoredMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   reasoning: string | null;
+  /** Display parts in order; null on rows saved without them. */
+  parts: StoredPart[] | null;
+  sources: Source[] | null;
   provider: string | null;
   model: string | null;
   level: string | null;
@@ -39,7 +60,7 @@ export type MessageMeta = {
   error?: string;
 };
 
-export type ChatMessage = UIMessage<MessageMeta>;
+export type ChatMessage = UIMessage<MessageMeta, { activity: Activity; sources: { sources: Source[] } }>;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -66,13 +87,10 @@ export const api = {
 };
 
 function toChatMessage(m: StoredMessage): ChatMessage {
-  const parts: ChatMessage['parts'] = [];
-  if (m.reasoning) parts.push({ type: 'reasoning', text: m.reasoning });
-  if (m.content) parts.push({ type: 'text', text: m.content });
   return {
     id: m.id,
     role: m.role,
-    parts,
+    parts: m.parts ?? partsFromText(m),
     metadata: {
       provider: m.provider ?? undefined,
       model: m.model ?? undefined,
@@ -82,6 +100,13 @@ function toChatMessage(m: StoredMessage): ChatMessage {
       error: m.error ?? undefined,
     },
   };
+}
+
+function partsFromText(m: StoredMessage): ChatMessage['parts'] {
+  const parts: ChatMessage['parts'] = [];
+  if (m.reasoning) parts.push({ type: 'reasoning', text: m.reasoning });
+  if (m.content) parts.push({ type: 'text', text: m.content });
+  return parts;
 }
 
 /** Display name of a model, falling back to its id. */

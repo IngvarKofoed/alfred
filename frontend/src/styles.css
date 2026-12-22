@@ -66,6 +66,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings { padding: 1rem; max-width: 720px; width: 100%; display: flex; flex-direction: column; gap: 1rem; overflow-y: auto; }
 .field span, .picker label span { display: block; color: var(--muted); font-size: 0.85rem; margin-bottom: 0.25rem; }
 .actions { display: flex; gap: 0.5rem; }
+.checkbox { display: flex; align-items: flex-start; gap: 0.6rem; width: fit-content; cursor: pointer; }
+.checkbox input { width: 1rem; height: 1rem; margin: 0.2rem 0 0; accent-color: var(--accent); cursor: pointer; }
+.checkbox small { display: block; color: var(--muted); font-size: 0.85rem; }
 
 .picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; }
 .picker-compact { display: flex; gap: 0.4rem; flex-wrap: wrap; }
@@ -84,6 +87,14 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .reasoning { color: var(--muted); font-size: 0.9rem; margin-bottom: 0.4rem; }
 .reasoning summary { cursor: pointer; }
 .reasoning-text { white-space: pre-wrap; border-left: 2px solid var(--border); padding-left: 0.7rem; margin-top: 0.3rem; }
+.activity { color: var(--muted); font-size: 0.85rem; margin: 0.2rem 0; }
+.activity-error { color: var(--danger); }
+.markdown + .activity, .markdown + .reasoning { margin-top: 0.6rem; }
+.activity + .markdown, .activity + .reasoning { margin-top: 0.6rem; }
+.markdown + .markdown { margin-top: 0.6rem; }
+.sources { display: flex; gap: 0.6rem; align-items: baseline; font-size: 0.85rem; margin-top: 0.6rem; }
+.sources > span { color: var(--muted); }
+.sources ul { display: flex; flex-wrap: wrap; gap: 0.1rem 0.8rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown pre { background: var(--panel); padding: 0.75rem; border-radius: 8px; overflow-x: auto; }

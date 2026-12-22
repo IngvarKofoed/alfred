@@ -1,8 +1,16 @@
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import Markdown from 'react-markdown';
-import { api, modelName, type Agent, type ChatMessage, type ProviderOption } from './api';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import Markdown, { type Components } from 'react-markdown';
+import {
+  api,
+  modelName,
+  type Activity,
+  type Agent,
+  type ChatMessage,
+  type ProviderOption,
+  type Source,
+} from './api';
 import { levelLabel, ModelPicker, type Selection } from './ModelPicker';
 
 type Props = {
@@ -77,8 +85,8 @@ export function Chat({ agent, initialMessages, providers, onAgentChange }: Props
 
       <div className="messages">
         {messages.length === 0 && <p className="empty">This is the start of your conversation with {agent.name}.</p>}
-        {messages.map((m) => (
-          <MessageView key={m.id} message={m} providers={providers} />
+        {messages.map((m, i) => (
+          <MessageView key={m.id} message={m} providers={providers} live={busy && i === messages.length - 1} />
         ))}
         {status === 'submitted' && <div className="message assistant pending">…</div>}
         {error && <p className="error">{error.message}</p>}
@@ -114,13 +122,18 @@ export function Chat({ agent, initialMessages, providers, onAgentChange }: Props
   );
 }
 
-function MessageView({ message, providers }: { message: ChatMessage; providers: ProviderOption[] }) {
+type MessageViewProps = {
+  message: ChatMessage;
+  providers: ProviderOption[];
+  /** The answer is still being streamed. */
+  live: boolean;
+};
+
+function MessageView({ message, providers, live }: MessageViewProps) {
   const meta = message.metadata;
-  const reasoning = message.parts.map((p) => (p.type === 'reasoning' ? p.text : '')).join('');
-  const text = message.parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
 
   if (message.role === 'user') {
-    return <div className="message user">{text}</div>;
+    return <div className="message user">{message.parts.map((p) => (p.type === 'text' ? p.text : '')).join('')}</div>;
   }
 
   const tokens =
@@ -133,19 +146,127 @@ function MessageView({ message, providers }: { message: ChatMessage; providers: 
 
   return (
     <div className="message assistant">
-      {reasoning && (
-        <details className="reasoning">
-          <summary>Reasoning</summary>
-          <div className="reasoning-text">{reasoning}</div>
-        </details>
-      )}
-      {text && (
-        <div className="markdown">
-          <Markdown>{text}</Markdown>
-        </div>
-      )}
+      <AnswerParts parts={message.parts} live={live} />
       {meta?.error && <p className="error">{meta.error}</p>}
       {footer && <div className="meta">{footer}</div>}
     </div>
   );
+}
+
+type Block =
+  | { type: 'reasoning'; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'activity'; activity: Activity };
+
+/** The answer's text, reasoning and activity rows in order, followed by its sources. */
+function AnswerParts({ parts, live }: { parts: ChatMessage['parts']; live: boolean }) {
+  const blocks: Block[] = [];
+  const sources = new Map<string, Source>();
+
+  // Other part types (step starts, raw tool calls, source-url) are not shown.
+  for (const part of parts) {
+    if (part.type === 'reasoning' && part.text) {
+      const last = blocks[blocks.length - 1];
+      if (last?.type === 'reasoning') last.text += `\n\n${part.text}`;
+      else blocks.push({ type: 'reasoning', text: part.text });
+    } else if (part.type === 'text' && part.text) {
+      blocks.push({ type: 'text', text: part.text });
+    } else if (part.type === 'data-activity') {
+      blocks.push({ type: 'activity', activity: part.data });
+    } else if (part.type === 'data-sources') {
+      for (const source of part.data.sources) sources.set(source.url, source);
+    }
+  }
+
+  return (
+    <>
+      {blocks.map((block, i) => {
+        if (block.type === 'reasoning') {
+          return (
+            <details className="reasoning" key={i}>
+              <summary>Reasoning</summary>
+              <div className="reasoning-text">{block.text}</div>
+            </details>
+          );
+        }
+        if (block.type === 'activity') return <ActivityRow key={i} activity={block.activity} live={live} />;
+        return (
+          <div className="markdown" key={i}>
+            <Markdown components={markdownComponents}>{block.text}</Markdown>
+          </div>
+        );
+      })}
+      {sources.size > 0 && (
+        <div className="sources">
+          <span>Sources</span>
+          <ul>
+            {[...sources.values()].map((source) => (
+              <li key={source.url}>
+                <ExternalLink href={source.url}>{source.title || parseUrl(source.url)?.hostname || source.url}</ExternalLink>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+function ActivityRow({ activity, live }: { activity: Activity; live: boolean }) {
+  const { kind, query, url, state, error } = activity;
+  return (
+    <div className="activity">
+      {kind === 'search' ? (
+        <>
+          Searched
+          {query && (
+            <>
+              : <em>{query}</em>
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          Read
+          {url && (
+            <>
+              : <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>
+            </>
+          )}
+        </>
+      )}
+      {/* A stopped answer can keep rows that never finished; only a live one is still working. */}
+      {state === 'running' && live && '…'}
+      {state === 'error' && <span className="activity-error"> {error || 'Failed'}</span>}
+    </div>
+  );
+}
+
+/** A link that opens in a new tab. Anything but http(s) is shown as plain text. */
+function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+  const protocol = parseUrl(href)?.protocol;
+  if (protocol !== 'http:' && protocol !== 'https:') return <>{children}</>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
+const markdownComponents: Components = {
+  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+};
+
+function parseUrl(url: string): URL | undefined {
+  try {
+    return new URL(url);
+  } catch {
+    return undefined;
+  }
+}
+
+function hostAndPath(url: string): string {
+  const parsed = parseUrl(url);
+  if (!parsed?.host) return url;
+  return parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname);
 }

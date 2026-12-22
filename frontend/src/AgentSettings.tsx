@@ -10,6 +10,12 @@ type Props = {
   onCancel: () => void;
 };
 
+const searchNames: Record<string, string> = {
+  anthropic: 'Anthropic web search',
+  openai: 'OpenAI web search',
+  google: 'Google Search',
+};
+
 export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }: Props) {
   const firstProvider = providers[0];
   const [form, setForm] = useState<AgentInput>(
@@ -19,6 +25,7 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
       provider: firstProvider?.id ?? '',
       model: firstProvider?.models[0]?.id ?? '',
       level: 'default',
+      webAccess: true,
     },
   );
   const [error, setError] = useState<string>();
@@ -73,6 +80,18 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
       </label>
 
       <ModelPicker providers={providers} value={form} onChange={(sel) => setForm({ ...form, ...sel })} />
+
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={form.webAccess}
+          onChange={(e) => setForm({ ...form, webAccess: e.target.checked })}
+        />
+        <span>
+          Web access
+          <small>{searchNames[form.provider] ?? 'Web search'} and page reading</small>
+        </span>
+      </label>
 
       {error && <p className="error">{error}</p>}
 
