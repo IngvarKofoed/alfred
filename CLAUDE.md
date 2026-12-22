@@ -6,6 +6,7 @@ These two docs are the source of truth for what we're building and how it's buil
 
 - @docs/CONCEPT.md — what the project does.
 - @docs/ARCHITECTURE.md — how it's built.
+- @docs/MVP.md — the subset being built first. Build only what it lists as in scope.
 
 ## Changelog
 

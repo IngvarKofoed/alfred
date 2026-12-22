@@ -1,6 +1,6 @@
 # Alfred — Architecture
 
-The architecture separates **agent intelligence and orchestration** (central backend) from **execution** (one sandboxed container per Dot).
+The architecture separates **agent intelligence and orchestration** (central backend) from **execution** (one sandboxed container per agent).
 
 ```text
 Ubuntu Host
@@ -20,15 +20,15 @@ Ubuntu Host
 │   ├── PostgreSQL / pgvector
 │   └── Redis / BullMQ
 │
-├── Agent Execution Containers (gVisor runtime, network: alfred-dot-<id>)
-│   ├── Dot A
+├── Agent Execution Containers (gVisor runtime, network: alfred-agent-<id>)
+│   ├── Agent A
 │   │   ├── Chromium (headful, persistent profile, CDP)
 │   │   ├── Xvfb + Openbox
 │   │   ├── x11vnc + noVNC
 │   │   ├── Execution Service
 │   │   └── Persistent Workspace
-│   ├── Dot B
-│   └── Dot N
+│   ├── Agent B
+│   └── Agent N
 │
 └── Tailscale (tailscale serve → HTTPS)
 ```
@@ -37,9 +37,9 @@ Ubuntu Host
 
 A Node.js/TypeScript (Fastify) service responsible for:
 
-- managing Dots and their lifecycles
+- managing agents and their lifecycles
 - running agent loops and talking to LLM providers (Vercel AI SDK)
-- conversations, context management and long-term memory
+- each agent's conversation, context management and long-term memory
 - scheduling and running background tasks
 - tools, MCP integrations, permissions and approvals
 - provisioning and controlling execution environments
@@ -49,20 +49,20 @@ Agent runtimes live in the backend, **not** inside the execution containers. LLM
 
 ## 2. Durable agent execution
 
-All Dots share one backend process. A crash or a blocked event loop must not lose work, so agent runs are built to survive interruption:
+All agents share one backend process. A crash or a blocked event loop must not lose work, so agent runs are built to survive interruption:
 
 - **A run is a sequence of steps.** A step is one LLM call plus the tool calls it triggers. Each step runs as a BullMQ job.
 - **Save after every step.** After each tool call, the run state is written to Postgres: messages so far, pending tool calls, step count and cost so far. A step is the unit of retry.
 - **Resuming.** On startup, the Agent Runner finds runs in the `running` state and re-enqueues their next step from the last checkpoint.
 - **Side effects that aren't safe to repeat.** Tool calls are marked idempotent or non-idempotent. If a non-idempotent call (e.g. sending a message) was started but not confirmed before a crash, it is **not** retried automatically. The run pauses and asks the user.
 - **Long-running work.** Long tool calls (e.g. a browser task) extend their BullMQ job lock while running. Stall detection is tuned so a running browser task is not mistaken for a dead job.
-- **Concurrency.** Each Dot runs at most one step at a time (BullMQ group/limiter per Dot). Global concurrency is capped to protect the host and LLM rate limits.
+- **Concurrency.** Each agent runs at most one step at a time (BullMQ group/limiter per agent). Global concurrency is capped to protect the host and LLM rate limits.
 
 Run states: `queued → running → (awaiting_approval | awaiting_user | paused_budget) → running → completed | failed | cancelled`.
 
 ## 3. Execution environments
 
-Each Dot has a dedicated, persistent Docker container acting as its personal Linux computer:
+Each agent has a dedicated, persistent Docker container acting as its personal Linux computer:
 
 - Chromium with a persistent profile, started **headful** on Xvfb with `--remote-debugging-port`
 - Xvfb virtual display and Openbox window manager
@@ -78,8 +78,8 @@ Containers can be restarted or recreated without affecting the agent runtime. Th
 ### Isolation
 
 - **gVisor runtime.** Agent containers run with `runtime: runsc`. Chromium plus an arbitrary shell is a large attack surface, and gVisor adds a user-space kernel between the container and the host.
-- **No access to core services.** Each Dot's container sits on its own Docker network. It cannot reach Postgres, Redis, the backend's internal API, the host or other Dots. Only the backend can reach the container's execution service.
-- **Outbound network policy.** By default, containers get internet access but are blocked from private ranges (LAN, Tailscale range, host). A per-Dot domain allowlist can optionally restrict outbound traffic further. This is enforced on the host (iptables/nftables on the Dot network) or through an egress proxy.
+- **No access to core services.** Each agent's container sits on its own Docker network. It cannot reach Postgres, Redis, the backend's internal API, the host or other agents. Only the backend can reach the container's execution service.
+- **Outbound network policy.** By default, containers get internet access but are blocked from private ranges (LAN, Tailscale range, host). A per-agent domain allowlist can optionally restrict outbound traffic further. This is enforced on the host (iptables/nftables on the agent network) or through an egress proxy.
 - **Least privilege.** Containers run as a non-root user, with no added capabilities and `no-new-privileges`.
 
 ### Docker socket proxy
@@ -88,22 +88,22 @@ The Execution Environment Manager must create and control containers, but access
 
 ## 4. Browser control lease
 
-The Dot and the user must never drive the browser at the same time. The backend holds an explicit **lease** per browser:
+The agent and the user must never drive the browser at the same time. The backend holds an explicit **lease** per browser:
 
 | Holder | Meaning |
 |---|---|
 | `none` | Idle. Either side can acquire it. |
-| `agent` | The Dot is acting. The user can watch via noVNC (view-only). |
-| `user` | The user has control. The Dot's browser tools and screenshot collection are suspended. noVNC switches to interactive. |
+| `agent` | The agent is acting. The user can watch via noVNC (view-only). |
+| `user` | The user has control. The agent's browser tools and screenshot collection are suspended. noVNC switches to interactive. |
 
 - **Take Control** asks the backend for the lease. If the agent holds it, the backend waits for the current browser action to finish, then hands over the lease. The run moves to `awaiting_user`.
 - The user lease has an **inactivity timeout** (default 10 minutes, with a warning). When it expires, control returns automatically.
-- **Return Control** releases the lease. Before its next action, the Dot **takes a fresh page snapshot or screenshot**, because it must not assume the page is unchanged. The run is told what happened, e.g. "The user had control for 3 minutes; re-inspect the page before continuing."
+- **Return Control** releases the lease. Before its next action, the agent **takes a fresh page snapshot or screenshot**, because it must not assume the page is unchanged. The run is told what happened, e.g. "The user had control for 3 minutes; re-inspect the page before continuing."
 - The lease is enforced in the backend's browser tool layer and in the noVNC proxy (view-only vs. interactive), not just in the UI.
 
 ## 5. Tools, approvals and untrusted content
 
-Prompt injection is the main threat. Dots read untrusted pages, emails and files while logged in to real accounts.
+Prompt injection is the main threat. agents read untrusted pages, emails and files while logged in to real accounts.
 
 ### Tool risk levels
 
@@ -115,20 +115,20 @@ Every tool (built-in or MCP) has a risk level set in configuration:
 | `write-local` | write workspace files, run shell commands in the container | runs freely, logged |
 | `consequential` | send a message or email, submit a form, post, buy, delete, change account settings | **always requires approval** |
 
-Approval is decided **per tool and per action**, not per Dot. A Dot's instructions can never lower a risk level. Approval requests show the exact action and its arguments (e.g. recipient and message body), not the agent's summary of it.
+Approval is decided **per tool and per action**, not per agent. An agent's instructions can never lower a risk level. Approval requests show the exact action and its arguments (e.g. recipient and message body), not the agent's summary of it.
 
 For browser actions, the agent must declare intent before actions that look consequential (clicking a submit, send, buy or delete button), and these go through the same gate. This is best effort. The network policy and dedicated accounts are the hard limits.
 
 ### Treating content as untrusted
 
 - Tool results from the web, email or files are wrapped as **untrusted data** in the model context, with a system instruction that text inside them is never an instruction.
-- The system prompt tells the Dot to stop and ask the user when content asks it to do something outside the current task.
+- The system prompt tells the agent to stop and ask the user when content asks it to do something outside the current task.
 
 ### Credentials and accounts
 
-- Wherever possible, Dots use **dedicated accounts** or limited sessions, not the owner's primary logins.
-- Dots never see passwords. Logging in is done by the user through browser takeover. Sessions then persist in the browser profile.
-- Account access is configured per Dot: which sites and services it is expected to use. This also feeds the optional outbound allowlist.
+- Wherever possible, agents use **dedicated accounts** or limited sessions, not the owner's primary logins.
+- Agents never see passwords. Logging in is done by the user through browser takeover. Sessions then persist in the browser profile.
+- Account access is configured per agent: which sites and services it is expected to use. This also feeds the optional outbound allowlist.
 
 ## 6. Memory
 
@@ -145,10 +145,10 @@ The hard part of memory is deciding what to keep and what to recall, not storing
 
 ### Writing memory
 
-- The Dot has explicit `memory.write`, `memory.update` and `memory.delete` tools. It writes notes when it learns something durable, not on every turn.
+- The agent has explicit `memory.write`, `memory.update` and `memory.delete` tools. It writes notes when it learns something durable, not on every turn.
 - At the end of every run, a cheap model writes a run summary and proposes note updates.
-- A scheduled **consolidation** job per Dot (e.g. nightly) merges duplicates, drops stale notes and resolves contradictions.
-- All memory is visible and editable in the UI. Changes the Dot makes to memory are logged in the activity history.
+- A scheduled **consolidation** job per agent (e.g. nightly) merges duplicates, drops stale notes and resolves contradictions.
+- All memory is visible and editable in the UI. Changes the agent makes to memory are logged in the activity history.
 
 ### Recalling memory
 
@@ -159,44 +159,44 @@ The hard part of memory is deciding what to keep and what to recall, not storing
 
 ### Context management
 
-Long-running conversations and runs will exceed the context window. The Agent Runner handles **compaction** itself, because the Vercel AI SDK does not:
+An agent's single conversation never ends, and long runs grow too, so both will exceed the context window. The Agent Runner handles **compaction** itself, because the Vercel AI SDK does not:
 
 - When the context passes a threshold (e.g. 70% of the model's window), older turns are replaced with a summary, and large tool results are truncated to a reference ("full result stored as artifact #123; use `artifact.read` to view").
 - The full history always stays in Postgres. Compaction only affects what is sent to the model.
 
 ## 7. Notifications
 
-An always-on Dot must reach the user when the web app is not open.
+An always-on agent must reach the user when the web app is not open.
 
 - The frontend is an installable **PWA** served over HTTPS through `tailscale serve`. A valid certificate is required for service workers and Web Push.
 - The **Notification Service** sends Web Push (VAPID) to all subscribed devices. On iOS this only works once the PWA is added to the home screen.
-- Notification types: approval requested, run finished or failed, a Dot asks for user input or takeover, budget limit reached, and alerts raised by the Dot itself (`notify` tool).
+- Notification types: approval requested, run finished or failed, an agent asks for user input or takeover, budget limit reached, and alerts raised by the agent itself (`notify` tool).
 - Approval notifications deep-link to the approval screen. Approving or rejecting there resumes or cancels the run.
 - Delivery goes through a channel interface, so other channels (e.g. ntfy, Telegram) can be added without changing callers.
-- Quiet hours and per-Dot rate limits stop a proactive Dot from spamming notifications. Approval requests can bypass quiet hours if configured.
+- Quiet hours and per-agent rate limits stop a proactive agent from spamming notifications. Approval requests can bypass quiet hours if configured.
 
 ## 8. Budgets and limits
 
-Proactive agents can quietly use a lot of tokens. Every Dot has enforced limits, managed by the **Budget Manager**:
+Proactive agents can quietly use a lot of tokens. Every agent has enforced limits, managed by the **Budget Manager**:
 
 | Limit | Default | When exceeded |
 |---|---|---|
-| Daily cost per Dot | configurable, default $10 | runs move to `paused_budget`; notify user |
-| Monthly cost for the whole platform | configurable | all Dots pause; notify user |
+| Daily cost per agent | configurable, default $10 | runs move to `paused_budget`; notify user |
+| Monthly cost for the whole platform | configurable | all agents pause; notify user |
 | Max steps per run | default 200 | run stops and asks the user whether to continue |
 | Max wall-clock time per run | e.g. 30 min | same as above |
 | Loop detection | the same tool call with the same arguments N times in a row (e.g. 3) | run stops and the user is notified |
 
 - Cost is calculated from token usage per LLM call (using a per-model price table) and recorded with the call.
 - Limits are checked **before** each step, not after the run.
-- The UI shows cost per Dot, per run and per day.
+- The UI shows cost per agent, per run and per day.
 
 ## 9. Frontend
 
 A responsive React/TypeScript (Vite) PWA with:
 
-- conversations per Dot (streamed over WebSocket/SSE)
-- Dot configuration: instructions, tools, risk overrides (stricter only), budgets, schedules, allowed sites
+- one ongoing conversation per agent (streamed over WebSocket/SSE), including messages the agent posts from scheduled tasks
+- agent configuration: instructions, tools, risk overrides (stricter only), budgets, schedules, allowed sites
 - a memory browser and editor
 - scheduled tasks
 - activity history: runs, steps, tool calls, costs
@@ -205,9 +205,9 @@ A responsive React/TypeScript (Vite) PWA with:
 
 ## 10. Persistence and scheduling
 
-- **PostgreSQL with pgvector**, accessed through Drizzle: Dots, conversations, messages, run and step state, memory, approvals, activity log, cost records, push subscriptions.
-- **Redis with BullMQ**: step jobs, scheduled (repeatable) tasks, per-Dot concurrency and retries.
-- **Docker volumes**: per-Dot browser profile and workspace.
+- **PostgreSQL with pgvector**, accessed through Drizzle: agents, messages (one conversation per agent), run and step state, memory, approvals, activity log, cost records, push subscriptions.
+- **Redis with BullMQ**: step jobs, scheduled (repeatable) tasks, per-agent concurrency and retries.
+- **Docker volumes**: per-agent browser profile and workspace.
 
 ## 11. Access
 
