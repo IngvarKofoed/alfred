@@ -51,7 +51,9 @@ export function App() {
     <div className={showMain ? 'layout show-main' : 'layout'}>
       <aside className="sidebar">
         <header>
-          <h1>Alfred</h1>
+          <h1>
+            Alfred <small className="version">{__APP_VERSION__}</small>
+          </h1>
           <button className="primary" onClick={() => go('#/new')}>
             New agent
           </button>

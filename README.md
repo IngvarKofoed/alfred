@@ -47,7 +47,7 @@ The app is a PWA: open it on a phone and use "Add to Home Screen" (iOS) or "Inst
 Set `POSTGRES_PASSWORD` in `.env`, then:
 
 ```bash
-docker compose up -d --build
+APP_VERSION=$(git describe --tags --long --always --dirty) docker compose up -d --build
 sudo tailscale serve --bg 8080   # HTTPS on your tailnet
 ```
 

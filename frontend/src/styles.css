@@ -49,6 +49,7 @@ select { cursor: pointer; }
 /* Layout */
 .layout { display: grid; grid-template-columns: 260px 1fr; height: 100%; }
 .sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.sidebar h1 .version { color: var(--muted); font-size: 0.7rem; font-weight: 400; margin-left: 0.3rem; }
 .sidebar header { display: flex; align-items: center; justify-content: space-between; padding: 0.9rem 1rem; border-bottom: 1px solid var(--border); }
 .sidebar nav { overflow-y: auto; padding: 0.5rem; }
 .sidebar nav .empty { padding: 0.5rem; }

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
@@ -19,8 +20,23 @@ function devServer() {
   };
 }
 
+/**
+ * The app version, baked in at dev-server start and at build: `git describe`, e.g.
+ * v0.1.0-4-g4df347d (tag, commits since, commit). Docker builds have no .git, so they
+ * pass APP_VERSION in instead.
+ */
+function appVersion(): string {
+  if (process.env.APP_VERSION) return process.env.APP_VERSION;
+  try {
+    return execFileSync('git', ['describe', '--tags', '--long', '--always', '--dirty'], { encoding: 'utf8' }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
 export default defineConfig(({ command }) => ({
   plugins: [react()],
+  define: { __APP_VERSION__: JSON.stringify(appVersion()) },
   server: {
     ...(command === 'serve' ? devServer() : {}),
     strictPort: true,
