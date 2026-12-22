@@ -4,20 +4,64 @@
  */
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { sendNotification, type WebPushError } from 'web-push';
+import { generateVAPIDKeys, sendNotification, type WebPushError } from 'web-push';
 import { db } from './db/client.js';
-import { type Agent, messages, pushSubscriptions, type Message } from './db/schema.js';
+import { type Agent, messages, pushSubscriptions, settings, type Message } from './db/schema.js';
 
-const vapid = ((): { subject: string; publicKey: string; privateKey: string } | undefined => {
+type Vapid = { subject: string; publicKey: string; privateKey: string };
+type KeyPair = { publicKey: string; privateKey: string };
+
+const FALLBACK_SUBJECT = 'mailto:alfred@example.com';
+
+/** Keys set in .env win; otherwise the pair Alfred made on first use, kept in `settings`. */
+function envKeys(): KeyPair | undefined {
   const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-  const subject = process.env.VAPID_SUBJECT?.trim();
-  return publicKey && privateKey && subject ? { subject, publicKey, privateKey } : undefined;
-})();
+  return publicKey && privateKey ? { publicKey, privateKey } : undefined;
+}
 
-/** The VAPID public key, or undefined when push is off. */
-export function pushPublicKey(): string | undefined {
-  return vapid?.publicKey;
+async function readSetting<T>(key: string): Promise<T | undefined> {
+  const [row] = await db.select().from(settings).where(eq(settings.key, key));
+  return row?.value as T | undefined;
+}
+
+let keysPromise: Promise<KeyPair> | undefined;
+
+/**
+ * The VAPID key pair. Made once and stored, because every device subscribes with this key: a new
+ * key would silently cut off every subscribed device. Two backends racing on an empty table both
+ * end up with whichever pair was inserted first.
+ */
+function vapidKeys(): Promise<KeyPair> {
+  keysPromise ??= (async () => {
+    const fromEnv = envKeys();
+    if (fromEnv) return fromEnv;
+    const stored = await readSetting<KeyPair>('vapid');
+    if (stored) return stored;
+    const made = generateVAPIDKeys();
+    await db.insert(settings).values({ key: 'vapid', value: made }).onConflictDoNothing();
+    return (await readSetting<KeyPair>('vapid')) ?? made;
+  })().catch((err) => {
+    keysPromise = undefined;
+    throw err;
+  });
+  return keysPromise;
+}
+
+/**
+ * The subject push services may contact: VAPID_SUBJECT, else the https origin of the page that
+ * subscribed (Apple rejects placeholder addresses), else a fallback.
+ */
+async function vapid(): Promise<Vapid> {
+  const keys = await vapidKeys();
+  const subject =
+    process.env.VAPID_SUBJECT?.trim() || (await readSetting<string>('vapidSubject')) || FALLBACK_SUBJECT;
+  return { subject, ...keys };
+}
+
+/** The VAPID public key devices subscribe with. */
+export async function pushPublicKey(): Promise<string> {
+  return (await vapidKeys()).publicKey;
 }
 
 export type NotifyOptions = {
@@ -53,14 +97,15 @@ export type PushPayload = { title: string; body: string; url: string };
 
 /** Sends a payload to every subscribed device; drops subscriptions the push service no longer knows. */
 export async function sendPush(payload: PushPayload): Promise<void> {
-  if (!vapid) return;
   const subs = await db.select().from(pushSubscriptions);
+  if (subs.length === 0) return;
+  const vapidDetails = await vapid();
   const body = JSON.stringify(payload);
   await Promise.all(
     subs.map(async (sub) => {
       try {
         await sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, body, {
-          vapidDetails: vapid,
+          vapidDetails,
           TTL: 24 * 60 * 60,
         });
       } catch (err) {
@@ -75,7 +120,16 @@ export async function sendPush(payload: PushPayload): Promise<void> {
   );
 }
 
-export async function saveSubscription(sub: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void> {
+export async function saveSubscription(
+  sub: { endpoint: string; keys: { p256dh: string; auth: string } },
+  origin?: string,
+): Promise<void> {
+  if (origin?.startsWith('https://')) {
+    await db
+      .insert(settings)
+      .values({ key: 'vapidSubject', value: origin })
+      .onConflictDoUpdate({ target: settings.key, set: { value: origin, updatedAt: new Date() } });
+  }
   await db
     .insert(pushSubscriptions)
     .values({ endpoint: sub.endpoint, keys: sub.keys })

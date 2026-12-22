@@ -394,10 +394,7 @@ app.delete<{ Params: { id: string } }>('/api/tasks/:id', async (req, reply) => {
 // ---------------------------------------------------------------------------
 // Web Push
 
-app.get('/api/push/key', async (_req, reply) => {
-  const publicKey = pushPublicKey();
-  return publicKey ? { publicKey } : reply.code(404).send({ error: 'Push notifications are not configured.' });
-});
+app.get('/api/push/key', async () => ({ publicKey: await pushPublicKey() }));
 
 const subscriptionInput = z.object({
   endpoint: z.url({ protocol: /^https$/ }).max(2_000),
@@ -407,7 +404,8 @@ const subscriptionInput = z.object({
 
 app.post('/api/push/subscribe', async (req, reply) => {
   const sub = subscriptionInput.parse(req.body);
-  await saveSubscription(sub);
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  await saveSubscription(sub, origin);
   return reply.code(201).send({ ok: true });
 });
 

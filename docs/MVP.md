@@ -41,7 +41,7 @@ The MVP is a strict subset of [ARCHITECTURE.md](ARCHITECTURE.md). Everything it 
 Specified in [specs/2026-12-22-scheduled-tasks.md](specs/2026-12-22-scheduled-tasks.md).
 
 - Agents create, list, change and cancel their own tasks with tools (cron in `TZ`, or a single time; at most every 15 minutes; at most 20 per agent). Each agent has a Tasks panel where the user can pause, resume, run now, cancel and delete.
-- A run doesn't post into the conversation. The agent calls `notify_user` when there's something to tell, which posts a message and sends Web Push (VAPID keys in `.env`).
+- A run doesn't post into the conversation. The agent calls `notify_user` when there's something to tell, which posts a message and sends Web Push. Alfred makes its own VAPID key pair on first use and keeps it in Postgres.
 - A daily cost cap per agent (default $10) on task runs only, from per-model prices in `config/models.json`. Models without a price can't run tasks.
 - Scheduling runs in the backend from Postgres, not Redis/BullMQ.
 
