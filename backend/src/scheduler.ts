@@ -10,6 +10,7 @@ import { db } from './db/client.js';
 import type { StoredPart } from './activity.js';
 import { type Agent, agents, messages, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
 import { taskSupport, taskSupportText } from './llm.js';
+import { memoryPrompt, memoryTool } from './memory.js';
 import { notify } from './notify.js';
 import { errorText, mergeTools, runAnswer } from './runner.js';
 import { afterBudgetSkip, afterRun, isScheduledRun, type RunEnd } from './schedule.js';
@@ -441,6 +442,8 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   const produced = { provider: agent.provider, model: agent.model, level: agent.level };
   const tools = mergeTools(
     toolsFor(agent),
+    // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
+    memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
       agent,
       task,
@@ -454,7 +457,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   );
   const { outcome } = runAnswer({
     agent,
-    system: taskRunPrompt(task, earlierRuns.reverse(), earlierNotifications.reverse()),
+    system: [await memoryPrompt(agent.id, 'read'), taskRunPrompt(task, earlierRuns.reverse(), earlierNotifications.reverse())].join('\n\n'),
     messages: [{ role: 'user', content: `${sentStamp(ctx.now())}\n${task.instructions}` }],
     tools,
     signal: ctx.signal,

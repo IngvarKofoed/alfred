@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import type { Activity, ChatMessage, Source } from './api';
+import { fileName } from './format';
 
 type Block =
   | { type: 'reasoning'; text: string }
@@ -62,32 +63,57 @@ export function AnswerParts({ parts, live }: { parts: ChatMessage['parts']; live
 }
 
 function ActivityRow({ activity, live }: { activity: Activity; live: boolean }) {
-  const { kind, query, url, state, error } = activity;
+  const { kind, state, error, saved } = activity;
+  // A stopped answer can keep rows that never finished; only a live one is still working.
+  const working = state === 'running' && live ? '…' : '';
+  const failure = state === 'error' && <span className="activity-error"> {error || 'Failed'}</span>;
+
+  if (kind === 'compact') {
+    if (state === 'error') return <div className="activity">{failure}</div>;
+    return (
+      <div className="activity">
+        {state === 'running' ? `Summarizing earlier conversation${working}` : 'Summarized earlier conversation'}
+        {state === 'done' && saved && saved !== 'nothing' && <div>Saved to memory before summarizing: {saved}</div>}
+      </div>
+    );
+  }
+
   return (
     <div className="activity">
-      {kind === 'search' ? (
-        <>
-          Searched
-          {query && (
-            <>
-              : <em>{query}</em>
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          Read
-          {url && (
-            <>
-              : <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>
-            </>
-          )}
-        </>
-      )}
-      {/* A stopped answer can keep rows that never finished; only a live one is still working. */}
-      {state === 'running' && live && '…'}
-      {state === 'error' && <span className="activity-error"> {error || 'Failed'}</span>}
+      <ActivityLabel activity={activity} />
+      {working}
+      {failure}
     </div>
+  );
+}
+
+function ActivityLabel({ activity }: { activity: Activity }) {
+  const { kind, query, url, path, action, around } = activity;
+  if (kind === 'memory') {
+    const verb =
+      action === 'view'
+        ? 'Read memory'
+        : action === 'delete'
+          ? 'Deleted from memory'
+          : action === 'rename'
+            ? 'Renamed in memory'
+            : 'Updated memory';
+    return <Detail label={verb}>{path && fileName(path)}</Detail>;
+  }
+  if (kind === 'history') {
+    return around ? <>Read earlier messages</> : <Detail label="Searched history">{query}</Detail>;
+  }
+  if (kind === 'search') return <Detail label="Searched">{query}</Detail>;
+  return <Detail label="Read">{url && <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>}</Detail>;
+}
+
+/** "Label: detail", or just the label without one. */
+function Detail({ label, children }: { label: string; children?: ReactNode }) {
+  if (!children) return <>{label}</>;
+  return (
+    <>
+      {label}: <em>{children}</em>
+    </>
   );
 }
 

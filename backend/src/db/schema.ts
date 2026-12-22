@@ -1,4 +1,5 @@
-import { boolean, index, integer, jsonb, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { Source, StoredPart } from '../activity.js';
 
 export const agents = pgTable('agents', {
@@ -47,9 +48,20 @@ export const messages = pgTable(
     taskId: uuid('task_id').references(() => tasks.id, { onDelete: 'set null' }),
     /** USD, from config/models.json prices; null when the model has no price. */
     cost: numeric('cost', { precision: 12, scale: 6, mode: 'number' }),
+    /**
+     * For a chat answer that completed: the input tokens of its last step, i.e. the size of the
+     * prompt the model last saw. Compaction estimates the next prompt from it
+     * (docs/specs/2026-12-22-memory-and-compaction.md).
+     */
+    contextTokens: integer('context_tokens'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('messages_agent_created_idx').on(t.agentId, t.createdAt), index('messages_task_idx').on(t.taskId)],
+  (t) => [
+    index('messages_agent_created_idx').on(t.agentId, t.createdAt),
+    index('messages_task_idx').on(t.taskId),
+    // search_history (historySearch.ts): language-neutral full-text search.
+    index('messages_content_fts_idx').using('gin', sql`to_tsvector('simple', ${t.content})`),
+  ],
 );
 
 export type Schedule = { type: 'cron'; expr: string } | { type: 'once'; at: string };
@@ -122,7 +134,79 @@ export const settings = pgTable('settings', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * An agent's memory files (docs/specs/2026-12-22-memory-and-compaction.md): `/memories/MEMORY.md`,
+ * always in the prompt, and topic files directly under `/memories`.
+ */
+export const memoryFiles = pgTable(
+  'memory_files',
+  {
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    /** The full path, e.g. `/memories/MEMORY.md`. */
+    path: text('path').notNull(),
+    content: text('content').notNull().default(''),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.agentId, t.path] })],
+);
+
+export type MemoryAction = 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
+export type MemorySource = 'chat' | 'flush' | 'user';
+
+/** Every change to a memory file, with who made it. */
+export const memoryEvents = pgTable(
+  'memory_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    /** The file `before` belongs to: for a rename, the old path; for a delete, the deleted file. */
+    path: text('path').notNull(),
+    /** For a rename: the new path. */
+    newPath: text('new_path'),
+    action: text('action', { enum: ['create', 'str_replace', 'insert', 'delete', 'rename'] }).notNull(),
+    /** Content before the change; null when the file didn't exist. */
+    before: text('before'),
+    /** Content after the change; null when the file was deleted. */
+    after: text('after'),
+    /** No `task`: task runs can't write memory. */
+    source: text('source', { enum: ['chat', 'flush', 'user'] }).notNull(),
+    /** For chat and flush: the answer's id. No foreign key: the answer is saved only when it ends. */
+    messageId: text('message_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('memory_events_agent_created_idx').on(t.agentId, t.createdAt)],
+);
+
+/** Summaries that replace older turns in what the model sees; the messages themselves stay. */
+export const compactions = pgTable(
+  'compactions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    /** Messages created at or before this time are summarized. */
+    throughCreatedAt: timestamp('through_created_at', { withTimezone: true }).notNull(),
+    summary: text('summary').notNull(),
+    /** The memory flush's one-line note of what it saved; null when the flush was skipped. */
+    saved: text('saved'),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    /** USD of the memory flush plus the summary; null when the model has no price. */
+    cost: numeric('cost', { precision: 12, scale: 6, mode: 'number' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('compactions_agent_created_idx').on(t.agentId, t.createdAt)],
+);
+
 export type Agent = typeof agents.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type Task = typeof tasks.$inferSelect;
 export type TaskRun = typeof taskRuns.$inferSelect;
+export type MemoryFile = typeof memoryFiles.$inferSelect;
+export type MemoryEvent = typeof memoryEvents.$inferSelect;
+export type Compaction = typeof compactions.$inferSelect;

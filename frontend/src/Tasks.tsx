@@ -11,6 +11,7 @@ import {
   type TaskList,
   type TaskRun,
 } from './api';
+import { dateTime } from './format';
 import { noTasksText } from './tasks';
 
 type Props = {
@@ -249,10 +250,6 @@ function mergeRuns(old: TaskRun[], page: TaskRun[]): TaskRun[] {
 function money(value: number | string): string {
   const n = Number(value);
   return `$${n > 0 && n < 0.1 ? n.toFixed(4) : n.toFixed(2)}`;
-}
-
-function dateTime(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 const relativeFormat = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });

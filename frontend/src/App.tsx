@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AgentSettings } from './AgentSettings';
-import { api, modelName, type Agent, type ChatMessage, type ProviderOption } from './api';
+import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
 import { Chat } from './Chat';
 import { EnableNotifications } from './EnableNotifications';
+import { Memory } from './Memory';
 import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
 import { useTasks } from './tasks';
 import { isUnread, markOpened } from './unread';
 
-type Route = { view: 'home' } | { view: 'new' } | { view: 'chat' | 'settings' | 'tasks'; id: string };
+type Route = { view: 'home' } | { view: 'new' } | { view: 'chat' | 'settings' | 'tasks' | 'memory'; id: string };
 
 function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
   if (parts[0] === 'new') return { view: 'new' };
   if (parts[0] === 'a' && parts[1]) {
-    const view = parts[2] === 'settings' || parts[2] === 'tasks' ? parts[2] : 'chat';
+    const view = parts[2] === 'settings' || parts[2] === 'tasks' || parts[2] === 'memory' ? parts[2] : 'chat';
     return { view, id: parts[1] };
   }
   return { view: 'home' };
@@ -136,6 +137,9 @@ export function App() {
               <a href={`#/a/${current.id}/tasks`} aria-current={route.view === 'tasks' ? 'page' : undefined}>
                 Tasks{activeTasks ? <span className="count">{activeTasks}</span> : null}
               </a>
+              <a href={`#/a/${current.id}/memory`} aria-current={route.view === 'memory' ? 'page' : undefined}>
+                Memory
+              </a>
               <a href={`#/a/${current.id}/settings`} aria-current={route.view === 'settings' ? 'page' : undefined}>
                 Settings
               </a>
@@ -163,6 +167,8 @@ export function App() {
                 model={providers.find((p) => p.id === current.provider)?.models.find((m) => m.id === current.model)}
                 reload={tasks.reload}
               />
+            ) : route.view === 'memory' ? (
+              <Memory key={current.id} agentId={current.id} />
             ) : (
               <ChatLoader
                 key={current.id}
@@ -186,13 +192,18 @@ function ChatLoader(props: {
   onAgentChange: (a: Agent) => void;
   onAnswered: () => void;
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>();
+  const [loaded, setLoaded] = useState<{ messages: ChatMessage[]; compactions: Compaction[] }>();
   const [error, setError] = useState<string>();
   useEffect(() => {
-    api.messages(props.agent.id).then(setMessages, (err: Error) => setError(err.message));
+    // The chat works without the dividers; the next reload tries for them again.
+    const compactions = api.compactions(props.agent.id).catch(() => []);
+    Promise.all([api.messages(props.agent.id), compactions]).then(
+      ([messages, compactions]) => setLoaded({ messages, compactions }),
+      (err: Error) => setError(err.message),
+    );
   }, [props.agent.id]);
 
   if (error) return <div className="center error">{error}</div>;
-  if (!messages) return <div className="center">Loading…</div>;
-  return <Chat {...props} initialMessages={messages} />;
+  if (!loaded) return <div className="center">Loading…</div>;
+  return <Chat {...props} initialMessages={loaded.messages} initialCompactions={loaded.compactions} />;
 }

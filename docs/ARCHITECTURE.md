@@ -132,37 +132,41 @@ For browser actions, the agent must declare intent before actions that look cons
 
 ## 6. Memory
 
-The hard part of memory is deciding what to keep and what to recall, not storing it. Alfred starts simple and adds semantic search once there is evidence it is needed.
+The hard part of memory is deciding what to keep and what to recall, not storing it. Alfred starts simple and adds semantic search once there is evidence it is needed. Explicit memory is kept small and visible; the exact past stays searchable rather than surviving only as distilled notes ([memory and compaction spec](specs/2026-12-22-memory-and-compaction.md)).
 
 ### Memory types
 
 | Type | Contents | Storage |
 |---|---|---|
 | **Instructions** | personality, standing instructions | Postgres, editable by the user |
-| **Notes** | durable facts, preferences, ongoing projects, learned procedures ("how to export invoices from site X") | Postgres rows, as markdown text with a title and tags |
-| **Conversation history** | messages and tool calls | Postgres |
-| **Run summaries** | a short summary of every completed run | Postgres |
+| **`MEMORY.md`** | the agent's core memory: who the user is, preferences, ongoing things (at most 4,000 characters) | Postgres (`memory_files`), always in the prompt |
+| **Topic files** | details and learned procedures, `/memories/<topic>.md` (at most 20,000 characters, 50 files) | Postgres (`memory_files`), listed by path and first line, read on demand |
+| **Conversation history** | messages | Postgres, searchable with full-text search |
+| **Compaction summaries** | what older turns are replaced with in the model's context | Postgres (`compactions`) |
 
 ### Writing memory
 
-- The agent has explicit `memory.write`, `memory.update` and `memory.delete` tools. It writes notes when it learns something durable, not on every turn.
-- At the end of every run, a cheap model writes a run summary and proposes note updates.
-- A scheduled **consolidation** job per agent (e.g. nightly) merges duplicates, drops stale notes and resolves contradictions.
-- All memory is visible and editable in the UI. Changes the agent makes to memory are logged in the activity history.
+- The agent has one `memory` tool in the shape of Anthropic's memory tool (`view`, `create`, `str_replace`, `insert`, `delete`, `rename` under `/memories`), as an ordinary function tool on every provider. Files live directly under `/memories`; `MEMORY.md` can be emptied but not deleted.
+- It writes when it learns something lasting, not every turn. A write over a limit fails and tells it to condense; nothing is truncated silently.
+- Task runs read memory but can't write it, and in chat an answer that has received web content can't write it until the user confirms in the next message, so an injected page can't plant standing instructions in `MEMORY.md`.
+- Before compaction, a silent **memory flush** turn lets the agent save what matters.
+- Every change is logged in `memory_events` with its source (`chat`, `flush`, `user`) and shown as an activity row in the chat. All memory is visible and editable in the UI, and any earlier version can be restored from the log.
+- **Not built:** end-of-run summaries and a nightly consolidation job that merges and drops notes. The agent tidies memory when it writes; the user tidies in the Memory panel.
 
 ### Recalling memory
 
-- Instructions are always in the context.
-- Notes are listed by title in the system prompt (a short index) and loaded in full on demand via `memory.read` and `memory.search`.
-- **Phase 1:** `memory.search` uses Postgres full-text search.
-- **Phase 2:** add pgvector embeddings for semantic search once full-text search proves insufficient. The schema reserves an embedding column from the start.
+- Instructions and `MEMORY.md` are always in the context; other memory files are listed by path and first line and read with `memory` `view`.
+- **Phase 1:** `search_history` (chat only) searches the whole conversation with Postgres full-text search (`simple` configuration, any query word, by prefix, ranked), including compacted parts, and can read the messages around a hit.
+- **Phase 2:** add pgvector embeddings for semantic search once full-text search proves insufficient.
 
 ### Context management
 
-An agent's single conversation never ends, and long runs grow too, so both will exceed the context window. The Agent Runner handles **compaction** itself, because the Vercel AI SDK does not:
+An agent's single conversation never ends, so it would exceed the context window. Alfred compacts it itself, not with provider-native compaction, because provider summaries are provider-specific and an agent can switch provider at any time:
 
-- When the context passes a threshold (e.g. 70% of the model's window), older turns are replaced with a summary, and large tool results are truncated to a reference ("full result stored as artifact #123; use `artifact.read` to view").
-- The full history always stays in Postgres. Compaction only affects what is sent to the model.
+- Before each chat answer, the prompt size is estimated from the last answer's recorded prompt size. When it passes 70% of the model's context window (`contextWindow` in `config/models.json`) or 100,000 tokens, whichever is lower, the memory flush runs and older turns are summarized with the agent's own model, keeping the most recent turns (20% of the window or 20,000 tokens, at least 4 messages) word for word.
+- The model then sees the latest summary as the first user turn, followed only by later messages.
+- The full history always stays in Postgres and in the chat. Compaction only affects what is sent to the model.
+- **Not built:** truncating large tool results inside a long run to an artifact reference. Tool outputs aren't stored in the history, and one answer is capped at 20 steps.
 
 ## 7. Notifications
 

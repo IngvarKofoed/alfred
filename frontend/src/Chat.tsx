@@ -1,14 +1,15 @@
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AnswerParts } from './AnswerParts';
-import { api, modelName, type Agent, type ChatMessage, type ProviderOption } from './api';
+import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
 import { levelLabel, ModelPicker, type Selection } from './ModelPicker';
 import { useRefresh } from './refresh';
 
 type Props = {
   agent: Agent;
   initialMessages: ChatMessage[];
+  initialCompactions: Compaction[];
   providers: ProviderOption[];
   onAgentChange: (agent: Agent) => void;
   /** An answer finished; it may have changed the agent's tasks. */
@@ -16,7 +17,7 @@ type Props = {
 };
 
 /** The agent's single, ongoing conversation. Mount with key={agent.id}. */
-export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswered }: Props) {
+export function Chat({ agent, initialMessages, initialCompactions, providers, onAgentChange, onAnswered }: Props) {
   const transport = useMemo(
     () =>
       new DefaultChatTransport<ChatMessage>({
@@ -37,6 +38,7 @@ export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswe
     transport,
   });
 
+  const [compactions, setCompactions] = useState(initialCompactions);
   const [input, setInput] = useState('');
   const [pickerError, setPickerError] = useState<string>();
   const bottom = useRef<HTMLDivElement>(null);
@@ -55,17 +57,15 @@ export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswe
   latest.current.messages = messages;
   latest.current.busy = busy;
 
-  const wasBusy = useRef(false);
-  useEffect(() => {
-    if (wasBusy.current && !busy) onAnswered();
-    wasBusy.current = busy;
-  }, [busy, onAnswered]);
-
-  // Picks up messages that task runs posted. Never while an answer is streaming.
-  useRefresh(async () => {
+  // Picks up messages that task runs posted, and new summaries. Never while an answer is streaming.
+  const reload = async () => {
     if (latest.current.busy) return;
     const { sends } = latest.current;
-    const stored = await api.messages(agent.id).catch(() => undefined);
+    const [stored, summaries] = await Promise.all([
+      api.messages(agent.id).catch(() => undefined),
+      api.compactions(agent.id).catch(() => undefined),
+    ]);
+    if (summaries) setCompactions(summaries);
     // Discard a response that a newer message has overtaken.
     if (!stored || latest.current.busy || latest.current.sends !== sends) return;
     const current = latest.current.messages;
@@ -76,7 +76,18 @@ export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswe
     const el = list.current;
     keepPosition.current = Boolean(el && el.scrollHeight - el.scrollTop - el.clientHeight > 80);
     setMessages(next);
-  });
+  };
+  useRefresh(reload);
+
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    if (wasBusy.current && !busy) {
+      onAnswered();
+      // The answer may have compacted the conversation; placing the divider needs the stored times.
+      void reload();
+    }
+    wasBusy.current = busy;
+  }, [busy, onAnswered]);
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
@@ -104,6 +115,8 @@ export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswe
     }
   };
 
+  const dividers = dividerPositions(messages, compactions);
+
   return (
     <div className="chat">
       <div className="chat-toolbar">
@@ -114,8 +127,12 @@ export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswe
       <div className="messages" ref={list}>
         {messages.length === 0 && <p className="empty">This is the start of your conversation with {agent.name}.</p>}
         {messages.map((m, i) => (
-          <MessageView key={m.id} message={m} providers={providers} live={busy && i === messages.length - 1} />
+          <Fragment key={m.id}>
+            {dividers.get(i)?.map((c) => <Divider key={c.id} compaction={c} />)}
+            <MessageView message={m} providers={providers} live={busy && i === messages.length - 1} />
+          </Fragment>
         ))}
+        {dividers.get(messages.length)?.map((c) => <Divider key={c.id} compaction={c} />)}
         {status === 'submitted' && <div className="message assistant pending">…</div>}
         {error && <p className="error">{error.message}</p>}
         <div ref={bottom} />
@@ -199,8 +216,40 @@ function MessageView({ message, providers, live }: MessageViewProps) {
   );
 }
 
-/** Whether two versions of the conversation show the same messages and text. */
+function Divider({ compaction }: { compaction: Compaction }) {
+  return (
+    <details className="compaction">
+      <summary>Earlier messages summarized</summary>
+      {compaction.saved && compaction.saved !== 'nothing' && (
+        <div className="compaction-saved">Saved to memory before summarizing: {compaction.saved}</div>
+      )}
+      <div className="compaction-summary">{compaction.summary}</div>
+    </details>
+  );
+}
+
+/**
+ * Where each summary's divider goes: before the first message newer than what it covers,
+ * by message index (`messages.length` for the end).
+ */
+function dividerPositions(messages: ChatMessage[], compactions: Compaction[]): Map<number, Compaction[]> {
+  const out = new Map<number, Compaction[]>();
+  if (!messages.length) return out;
+  for (const c of compactions) {
+    const through = Date.parse(c.throughCreatedAt);
+    // A message without a time was written in this browser just now.
+    let i = messages.findIndex((m) => !m.metadata?.createdAt || Date.parse(m.metadata.createdAt) > through);
+    if (i < 0) i = messages.length;
+    out.set(i, [...(out.get(i) ?? []), c]);
+  }
+  return out;
+}
+
+/** Whether two versions of the conversation show the same messages and text, with the same known times. */
 function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
   const text = (m: ChatMessage) => m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
-  return a.length === b.length && a.every((m, i) => m.id === b[i].id && text(m) === text(b[i]));
+  const timed = (m: ChatMessage) => Boolean(m.metadata?.createdAt);
+  return (
+    a.length === b.length && a.every((m, i) => m.id === b[i].id && timed(m) === timed(b[i]) && text(m) === text(b[i]))
+  );
 }

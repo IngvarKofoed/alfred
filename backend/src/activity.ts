@@ -6,10 +6,28 @@
  */
 import type { TextStreamPart, ToolSet } from 'ai';
 
+export type MemoryActivityAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
+
+/**
+ * One activity row in an answer: a web search or page read, a memory command, a history search,
+ * or compaction before the answer (docs/specs/2026-12-22-memory-and-compaction.md).
+ */
 export type Activity = {
-  kind: 'search' | 'read';
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact';
+  /** search, history: the query. */
   query?: string;
+  /** read: the page. */
   url?: string;
+  /** memory: the file (for rename, the new path). */
+  path?: string;
+  /** memory: the command. */
+  action?: MemoryActivityAction;
+  /** history: the message id read around. */
+  around?: string;
+  /** compact: the memory flush's one-line note of what it saved. */
+  saved?: string;
+  /** compact: the compactions row id. */
+  summaryId?: string;
   state: 'running' | 'done' | 'error';
   error?: string;
 };
@@ -26,19 +44,33 @@ export type StoredPart =
 /** The UI message data parts the backend streams (see `ChatMessage` in the frontend). */
 export type ChatDataTypes = { activity: Activity; sources: { sources: Source[] } };
 
-type Classified = { kind: Activity['kind']; query?: string; url?: string };
-
 /**
  * Which tool calls are searches or page reads, per provider:
  * - our `web_search` key (Anthropic, OpenAI map their built-in search to it)
  * - our `fetch_page` and `url_context` keys
  * - Google built-ins reported as `server:<TOOL_TYPE>`
  */
-function classify(toolName: string): Activity['kind'] | undefined {
+export function classify(toolName: string): Activity['kind'] | undefined {
   const name = toolName.toLowerCase();
   if (name === 'web_search' || (name.startsWith('server:') && name.includes('search'))) return 'search';
   if (name === 'fetch_page' || name === 'url_context' || (name.startsWith('server:') && name.includes('url'))) return 'read';
+  if (name === 'memory') return 'memory';
+  if (name === 'search_history') return 'history';
   return undefined;
+}
+
+const MEMORY_ACTIONS: readonly string[] = ['view', 'create', 'str_replace', 'insert', 'delete', 'rename'];
+
+/** The row's fields from a tool call's input. */
+function fromInput(kind: Activity['kind'], input: unknown): Partial<Activity> {
+  const o = asObject(input);
+  if (kind === 'memory') {
+    const action = typeof o.command === 'string' && MEMORY_ACTIONS.includes(o.command) ? (o.command as MemoryActivityAction) : undefined;
+    const path = action === 'rename' ? firstString(o.new_path) : firstString(o.path);
+    return { action, path };
+  }
+  if (kind === 'history') return { query: firstString(o.query), around: firstString(o.around) };
+  return details(input);
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -136,21 +168,22 @@ export class AnswerCollector {
         return;
       case 'tool-call': {
         const kind = classify(part.toolName);
-        if (kind) this.upsert(part.toolCallId, { kind, ...details(part.input), state: 'running' });
+        if (kind) this.upsert(part.toolCallId, { kind, ...fromInput(kind, part.input), state: 'running' });
         return;
       }
       case 'tool-result': {
         const kind = classify(part.toolName);
         if (!kind) return;
-        const found = details(part.output);
+        const found = kind === 'search' || kind === 'read' ? details(part.output) : {};
         const error = toolError(part.output);
         const prev = this.activities.get(part.toolCallId)?.data;
         const next: Activity = {
+          ...prev,
           kind,
           query: prev?.query ?? found.query,
           url: prev?.url ?? found.url,
           state: error ? 'error' : 'done',
-          ...(error ? { error } : {}),
+          error: error ?? undefined,
         };
         this.upsert(part.toolCallId, next);
         if (kind === 'read' && !error && next.url) this.readSources.push({ url: next.url, title: asObject(part.output).title as string | undefined });
@@ -160,7 +193,7 @@ export class AnswerCollector {
         const kind = classify(part.toolName);
         if (!kind) return;
         const prev = this.activities.get(part.toolCallId)?.data;
-        this.upsert(part.toolCallId, { kind, query: prev?.query, url: prev?.url, state: 'error', error: errorText(part.error) });
+        this.upsert(part.toolCallId, { ...(prev ?? fromInput(kind, part.input)), kind, state: 'error', error: errorText(part.error) });
         return;
       }
       default:

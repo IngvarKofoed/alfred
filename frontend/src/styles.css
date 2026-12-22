@@ -132,6 +132,32 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .run { border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .run-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; color: var(--muted); font-size: 0.8rem; margin-bottom: 0.3rem; }
 
+.compaction { color: var(--muted); font-size: 0.85rem; }
+.compaction summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; list-style: none; }
+.compaction summary::-webkit-details-marker { display: none; }
+.compaction summary::before, .compaction summary::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+.compaction-summary { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 0.6rem 0.9rem; margin-top: 0.5rem; }
+.compaction-saved { color: var(--muted); font-size: 0.85rem; margin-top: 0.4rem; }
+
+/* Memory (the column and cards are the Tasks panel's) */
+.memory-files { display: flex; flex-direction: column; gap: 0.4rem; }
+.memory-files button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.1rem 0.8rem; text-align: left; overflow-wrap: anywhere; }
+.memory-files button[aria-pressed='true'] { background: var(--user); border-color: var(--accent); }
+.memory-files small { color: var(--muted); }
+.memory-new { display: flex; gap: 0.5rem; }
+.memory-editor textarea { min-height: 16rem; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.9rem; }
+.char-count { color: var(--muted); font-size: 0.85rem; margin-left: auto; align-self: center; }
+.char-count.over { color: var(--danger); }
+.task-actions .char-count + button.danger { margin-left: 0; }
+.memory-heading { margin-top: 0.5rem; }
+.change { display: block; }
+.change summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+.change summary strong { color: var(--text); font-weight: 600; }
+.change h4 { margin: 0.5rem 0 0.2rem; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.change pre { margin: 0; max-height: 14rem; overflow: auto; white-space: pre-wrap; background: var(--bg); border-radius: 8px; padding: 0.6rem; font-size: 0.85rem; }
+.change button { margin-top: 0.5rem; padding: 0.3rem 0.7rem; font-size: 0.85rem; }
+.tasks > button, .memory-summarize button { align-self: flex-start; }
+
 .composer { display: flex; gap: 0.5rem; padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); max-width: 852px; width: 100%; margin-inline: auto; }
 .composer textarea { resize: none; field-sizing: content; max-height: 40vh; }
 

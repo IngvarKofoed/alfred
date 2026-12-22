@@ -38,7 +38,10 @@ export type ProviderId = keyof typeof providers;
 /** USD per million tokens. */
 export type Price = { input: number; output: number };
 
-type ModelsFile = Record<string, { name: string; models: { id: string; name: string; price?: Price }[] }>;
+type ModelsFile = Record<string, { name: string; models: { id: string; name: string; price?: Price; contextWindow?: number }[] }>;
+
+/** The context window assumed for a model without `contextWindow` in config/models.json. */
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
 
 const modelsFile = process.env.MODELS_FILE ?? resolve(import.meta.dirname, '../../config/models.json');
 const modelsConfig = JSON.parse(readFileSync(modelsFile, 'utf8')) as ModelsFile;
@@ -74,6 +77,13 @@ export function priceFor(provider: string, modelId: string): Price | undefined {
   return price && valid(price.input) && valid(price.output) ? { input: price.input, output: price.output } : undefined;
 }
 
+/** The model's context window in tokens, from config/models.json, or DEFAULT_CONTEXT_WINDOW. */
+export function contextWindowFor(provider: string, modelId: string): number {
+  const entry = Object.hasOwn(modelsConfig, provider) ? modelsConfig[provider] : undefined;
+  const n = entry?.models.find((m) => m.id === modelId)?.contextWindow;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 1_000 ? Math.floor(n) : DEFAULT_CONTEXT_WINDOW;
+}
+
 export type TaskSupport = { ok: true } | { ok: false; reason: 'no-price' | 'no-mixed-tools' };
 
 /** Whether an agent on this model can have and run tasks (docs/specs/2026-12-22-scheduled-tasks.md). */
@@ -91,7 +101,7 @@ export function taskSupportText(support: TaskSupport): string {
     : 'this model can\'t combine its web tools with task tools, so it can\'t run tasks';
 }
 
-export type ModelOption = { id: string; name: string; levels: Level[]; price?: Price; tasks: TaskSupport };
+export type ModelOption = { id: string; name: string; levels: Level[]; price?: Price; contextWindow: number; tasks: TaskSupport };
 export type ProviderOption = { id: ProviderId; name: string; models: ModelOption[] };
 
 /** Providers from config/models.json whose API key is set. */
@@ -101,7 +111,12 @@ export function availableProviders(): ProviderOption[] {
     .map(([id, p]) => ({
       id,
       name: p.name,
-      models: p.models.map((m) => ({ ...m, levels: levelsFor(id, m.id), tasks: taskSupport(id, m.id) })),
+      models: p.models.map((m) => ({
+        ...m,
+        levels: levelsFor(id, m.id),
+        contextWindow: contextWindowFor(id, m.id),
+        tasks: taskSupport(id, m.id),
+      })),
     }));
 }
 

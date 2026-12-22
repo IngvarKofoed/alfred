@@ -29,11 +29,21 @@ export type ModelOption = {
 };
 export type ProviderOption = { id: string; name: string; models: ModelOption[] };
 
-/** One web search or page read, shown as a row in the answer. */
+export type MemoryAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
+
+/** One thing the agent did (web search, page read, memory or history use, compaction), shown as a row in the answer. */
 export type Activity = {
-  kind: 'search' | 'read';
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact';
   query?: string;
   url?: string;
+  /** Memory: the file and what was done to it. */
+  path?: string;
+  action?: MemoryAction;
+  /** History: the message that was read in full, with its neighbours. */
+  around?: string;
+  /** Compaction: what the memory flush saved, or "nothing". */
+  saved?: string;
+  summaryId?: string;
   state: 'running' | 'done' | 'error';
   error?: string;
 };
@@ -78,6 +88,8 @@ export type MessageMeta = {
   taskId?: string;
   taskTitle?: string;
   system?: boolean;
+  /** Only on messages loaded from the server, not on ones still only in this browser. */
+  createdAt?: string;
 };
 
 export type ChatMessage = UIMessage<MessageMeta, { activity: Activity; sources: { sources: Source[] } }>;
@@ -124,6 +136,32 @@ export type TaskList = {
 
 export const RUNS_PAGE = 20;
 
+export type MemoryFile = { path: string; content: string; updatedAt: string };
+
+export type MemoryEvent = {
+  id: string;
+  path: string;
+  action: MemoryAction;
+  before: string | null;
+  after: string | null;
+  source: 'chat' | 'flush' | 'user';
+  messageId: string | null;
+  createdAt: string;
+};
+
+export const MEMORY_EVENTS_PAGE = 50;
+
+/** A summary that replaces the messages up to `throughCreatedAt` in what the model sees. */
+export type Compaction = {
+  id: string;
+  throughCreatedAt: string;
+  summary: string;
+  /** The memory flush's one-line note of what it saved; "nothing", or null when it was skipped. */
+  saved: string | null;
+  createdAt: string;
+  cost: number | string | null;
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -165,6 +203,15 @@ export const api = {
     request<unknown>(`/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   runTask: (taskId: string) => request<unknown>(`/tasks/${taskId}/run`, { method: 'POST' }),
   deleteTask: (taskId: string) => request<void>(`/tasks/${taskId}`, { method: 'DELETE' }),
+  memory: async (agentId: string) => (await request<{ files: MemoryFile[] }>(`/agents/${agentId}/memory`)).files,
+  saveMemory: (agentId: string, path: string, content: string) =>
+    request<unknown>(`/agents/${agentId}/memory`, { method: 'PUT', body: JSON.stringify({ path, content }) }),
+  deleteMemory: (agentId: string, path: string) =>
+    request<void>(`/agents/${agentId}/memory?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  memoryEvents: (agentId: string, offset = 0) =>
+    request<MemoryEvent[]>(`/agents/${agentId}/memory/events?offset=${offset}`),
+  compactions: (agentId: string) => request<Compaction[]>(`/agents/${agentId}/compactions`),
+  compact: (agentId: string) => request<{ compaction: Compaction }>(`/agents/${agentId}/compact`, { method: 'POST' }),
   /** Rejects with a 404 when push isn't configured. */
   pushKey: () => request<{ publicKey: string }>('/push/key'),
   pushSubscribe: (subscription: PushSubscriptionJSON) =>
@@ -188,6 +235,7 @@ function toChatMessage(m: StoredMessage): ChatMessage {
       taskId: m.taskId ?? undefined,
       taskTitle: m.taskTitle ?? undefined,
       system: m.system || undefined,
+      createdAt: m.createdAt,
     },
   };
 }

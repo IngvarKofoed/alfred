@@ -4,7 +4,7 @@
  */
 import { and, eq, gte, isNull, sql } from 'drizzle-orm';
 import { db } from './db/client.js';
-import { messages, taskRuns } from './db/schema.js';
+import { compactions, messages, taskRuns } from './db/schema.js';
 import { type Price, priceFor } from './llm.js';
 import { startOfLocalDay } from './time.js';
 
@@ -31,11 +31,19 @@ export async function taskCostToday(agentId: string, now = new Date()): Promise<
   return Number(row?.total ?? 0);
 }
 
-/** Sum of today's chat-answer costs, for display only. Notifications carry no cost (it's on the run). */
+/**
+ * Sum of today's chat costs, for display only: answers plus compactions (memory flush and
+ * summary). Notifications carry no cost (it's on the run).
+ */
 export async function chatCostToday(agentId: string, now = new Date()): Promise<number> {
+  const midnight = startOfLocalDay(now);
   const [row] = await db
     .select({ total: sql<string | null>`sum(${messages.cost})` })
     .from(messages)
-    .where(and(eq(messages.agentId, agentId), isNull(messages.taskId), gte(messages.createdAt, startOfLocalDay(now))));
-  return Number(row?.total ?? 0);
+    .where(and(eq(messages.agentId, agentId), isNull(messages.taskId), gte(messages.createdAt, midnight)));
+  const [comp] = await db
+    .select({ total: sql<string | null>`sum(${compactions.cost})` })
+    .from(compactions)
+    .where(and(eq(compactions.agentId, agentId), gte(compactions.createdAt, midnight)));
+  return Number(row?.total ?? 0) + Number(comp?.total ?? 0);
 }

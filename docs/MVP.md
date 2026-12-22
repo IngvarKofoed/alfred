@@ -26,7 +26,7 @@ The MVP is a strict subset of [ARCHITECTURE.md](ARCHITECTURE.md). Everything it 
 - All messages are stored in Postgres.
 - Each assistant message records the `provider`, `model` and `level` that produced it, plus its token usage.
 - Provider, model and level can be changed at any time. The change applies from the next message on.
-- **The full history is sent to the model on every turn.** There is no compaction or truncation. A long conversation will get slower and more expensive, and will eventually hit the model's context limit. This is accepted for the MVP. A context-limit error is shown in the UI rather than handled.
+- **The conversation is compacted before it gets too big** (see Memory and compaction below). Every message stays stored and visible; only what is sent to the model shrinks.
 
 ### Providers, models and levels
 
@@ -44,6 +44,15 @@ Specified in [specs/2026-12-22-scheduled-tasks.md](specs/2026-12-22-scheduled-ta
 - A run doesn't post into the conversation. The agent calls `notify_user` when there's something to tell, which posts a message and sends Web Push. Alfred makes its own VAPID key pair on first use and keeps it in Postgres.
 - A daily cost cap per agent (default $10) on task runs only, from per-model prices in `config/models.json`. Models without a price can't run tasks.
 - Scheduling runs in the backend from Postgres, not Redis/BullMQ.
+
+### Memory and compaction
+
+Specified in [specs/2026-12-22-memory-and-compaction.md](specs/2026-12-22-memory-and-compaction.md).
+
+- Each agent has a small memory of markdown files under `/memories`, stored in Postgres: `MEMORY.md` (at most 4,000 characters) is always in the prompt; topic files (at most 20,000 characters, 50 files) are listed by path and first line and read on demand. The agent edits them with one `memory` tool in the shape of Anthropic's memory tool. Task runs can only read memory. An answer that has read web content can't change memory.
+- Every memory change is logged with its source (chat, the memory flush, or the user). The user sees and edits memory in a Memory panel.
+- `search_history` (chat only) finds anything said in the conversation with Postgres full-text search, including compacted parts.
+- Before an answer whose prompt would pass 70% of the model's `contextWindow` (from `config/models.json`, default 128,000) or 100,000 tokens, whichever is lower, Alfred runs a silent memory flush and then summarizes older turns with the agent's own model, keeping the most recent turns word for word. "Summarize now" does it on request.
 
 ### Web app
 
@@ -74,8 +83,8 @@ Three screens, responsive for desktop and mobile:
 
 ## Out of scope
 
-Execution containers, the browser and takeover, MCP, Redis/BullMQ, durable runs, memory, context compaction, approvals, platform-wide or monthly budgets, quiet hours, authentication.
+Execution containers, the browser and takeover, MCP, Redis/BullMQ, durable runs, embeddings and semantic memory search, approvals, platform-wide or monthly budgets, quiet hours, authentication.
 
 ## Likely next step
 
-Redis/BullMQ, once task runs need retries, queueing or recovery mid-step; memory and context compaction, once long conversations get expensive.
+Redis/BullMQ, once task runs need retries, queueing or recovery mid-step.

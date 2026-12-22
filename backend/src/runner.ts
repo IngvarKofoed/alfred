@@ -3,8 +3,8 @@
  * the `streamText` call with the shared preamble, the step cap, and the AnswerCollector that
  * turns the stream into display parts, text, sources, usage and cost.
  */
-import { type ModelMessage, stepCountIs, streamText, type ToolSet } from 'ai';
-import { AnswerCollector, type Activity, type Source, type StoredPart } from './activity.js';
+import { type LanguageModel, type LanguageModelMiddleware, type ModelMessage, stepCountIs, streamText, type ToolSet, wrapLanguageModel } from 'ai';
+import { AnswerCollector, classify, type Activity, type Source, type StoredPart } from './activity.js';
 import { costOf } from './cost.js';
 import type { Agent } from './db/schema.js';
 import { type Level, resolveModel } from './llm.js';
@@ -43,6 +43,11 @@ export type RunAnswerOptions = {
   /** Activity rows as they change (chat streams them to the browser). */
   onPart?: (part: { type: 'data-activity'; id: string; data: Activity }) => void;
   log?: (err: unknown, msg: string) => void;
+  /**
+   * Set to true once this answer has received web content (a page, search results or sources),
+   * before any later tool call of the answer runs. The memory tool refuses writes after that.
+   */
+  untrusted?: { seen: boolean };
 };
 
 export type AnswerOutcome = {
@@ -57,6 +62,8 @@ export type AnswerOutcome = {
   steps: number;
   inputTokens?: number;
   outputTokens?: number;
+  /** Input tokens of the last step: the size of the prompt the model last saw. Unset when stopped or failed. */
+  contextTokens?: number;
   cost: number | null;
 };
 
@@ -72,6 +79,47 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const isWebTool = (name: unknown) => {
+  if (typeof name !== 'string') return false;
+  const kind = classify(name);
+  return kind === 'search' || kind === 'read';
+};
+
+/**
+ * Marks `state.seen` when web content reaches the model: a web tool result in the prompt of a
+ * later step, or a provider-executed search/read or a source in the model's own stream. The
+ * stream passes through here before the SDK runs the tool calls that follow, so a memory call
+ * after a search in the same response already sees the flag.
+ */
+export function webContentGuard(state: { seen: boolean }): LanguageModelMiddleware {
+  return {
+    specificationVersion: 'v4',
+    wrapStream: async ({ doStream, params }) => {
+      for (const m of params.prompt as { role: string; content: unknown }[]) {
+        if (!Array.isArray(m.content)) continue;
+        for (const p of m.content as { type?: string; toolName?: unknown }[]) {
+          if (p.type === 'tool-result' && isWebTool(p.toolName)) state.seen = true;
+        }
+      }
+      const r = await doStream();
+      return {
+        ...r,
+        stream: r.stream.pipeThrough(
+          new TransformStream({
+            transform(chunk, controller) {
+              const c = chunk as { type: string; toolName?: unknown };
+              if (c.type === 'source' || ((c.type === 'tool-result' || c.type === 'tool-call') && isWebTool(c.toolName))) {
+                state.seen = true;
+              }
+              controller.enqueue(chunk);
+            },
+          }),
+        ),
+      };
+    },
+  } as LanguageModelMiddleware;
+}
+
 /** Starts one answer. Throws ModelSelectionError when the provider/model can't be used. */
 export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
   const { agent, tools, signal } = opts;
@@ -79,7 +127,9 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
   const produced = { provider: agent.provider, model: agent.model, level };
 
   const result = streamText({
-    model,
+    model: opts.untrusted
+      ? wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]['model'], middleware: webContentGuard(opts.untrusted) })
+      : (model as LanguageModel),
     system: [preamble(agent.webAccess), agent.instructions.trim(), opts.system?.trim()].filter(Boolean).join('\n\n'),
     messages: opts.messages,
     reasoning,
@@ -102,12 +152,16 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
     // Summed per step, so a stopped or failed answer still records what it used.
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
+    // The first step's prompt is what a later turn resends; later steps add this answer's own
+    // tool results, which are never stored or resent.
+    let firstStepInput: number | undefined;
     try {
       for await (const part of result.fullStream) {
         collector.add(part);
         if (part.type === 'finish-step') {
           steps++;
           if (part.usage.inputTokens !== undefined) inputTokens = (inputTokens ?? 0) + part.usage.inputTokens;
+          if (steps === 1) firstStepInput = part.usage.inputTokens;
           if (part.usage.outputTokens !== undefined) outputTokens = (outputTokens ?? 0) + part.usage.outputTokens;
         } else if (part.type === 'abort') stopped = true;
         else if (part.type === 'error') {
@@ -131,6 +185,7 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
       stopped,
       steps,
       ...usage,
+      contextTokens: stopped || error ? undefined : firstStepInput,
       cost: inputTokens === undefined && outputTokens === undefined ? null : costOf(agent.provider, agent.model, usage),
     };
   })();
