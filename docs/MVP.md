@@ -67,6 +67,7 @@ Three screens, responsive for desktop and mobile:
 - Docker Compose with three services: backend, frontend and Postgres. `restart: unless-stopped`.
 - In local development (`npm run dev`), the backend uses an embedded PGlite database in `data/` when `DATABASE_URL` is not set, so no Postgres install is needed.
 - In local development, Vite serves HTTPS on the machine's Tailscale IP only, with the machine's tailnet certificate (`tailscale cert`). The backend listens on localhost only.
+- `npm run dev:auto` builds the app and serves the build (backend `npm start`, frontend `vite preview` on the same HTTPS address and port 5173), rebuilding when main moves. `npm run dev` keeps live reload.
 - The web app is an installable PWA: web manifest, icons and a service worker. The service worker caches nothing; it exists for installability and for Web Push later.
 - Reached through Tailscale (`tailscale serve`). No login: only devices on the user's tailnet can reach it.
 

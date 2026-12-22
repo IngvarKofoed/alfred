@@ -33,11 +33,16 @@ Without `DATABASE_URL`, the backend stores data in an embedded PGlite database i
 npm run dev:auto
 ```
 
-Runs `npm run dev` and checks every 30 seconds (`ALFRED_POLL_SECONDS`) whether main moved.
+Builds the app and serves the build: the backend from `backend/dist` (`npm start`) and the
+frontend from `frontend/dist` with `vite preview`, on the same HTTPS address and port 5173
+as `npm run dev`. It checks every 30 seconds (`ALFRED_POLL_SECONDS`) whether main moved.
 New commits on origin's main are pulled (fast-forward only; skipped with a message when the
 checkout isn't on main, has uncommitted changes, or has diverged). Whenever HEAD moves,
-from a pull or a local commit, the dev servers restart, after `npm ci` if
-`package-lock.json` changed.
+from a pull or a local commit, it builds the new version while the old one keeps serving,
+then restarts the servers on the new build. When `package-lock.json` changed, it stops the
+servers and runs `npm ci` first. A failed build stops the app, with the error in the log,
+until main moves again. For live reload, use `npm run dev`. To run an existing build by
+hand, use `npm run build` and then `npm start`.
 
 The app is a PWA: open it on a phone and use "Add to Home Screen" (iOS) or "Install app"
 (Android/desktop Chrome).

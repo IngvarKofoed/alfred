@@ -5,9 +5,10 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 /**
- * Dev server binding. With data/certs/dev.json (written by `npm run dev:cert`), Vite serves
- * HTTPS on the Tailscale IP only, with the machine's tailnet certificate. Without it, Vite
- * stays on localhost over plain HTTP.
+ * Server binding for both `vite` (dev) and `vite preview` (the built app). With
+ * data/certs/dev.json (written by `npm run dev:cert`), Vite serves HTTPS on the Tailscale IP
+ * only, with the machine's tailnet certificate. Without it, Vite stays on localhost over
+ * plain HTTP.
  */
 function devServer() {
   const file = resolve(import.meta.dirname, '../data/certs/dev.json');
@@ -34,12 +35,22 @@ function appVersion(): string {
   }
 }
 
-export default defineConfig(({ command }) => ({
-  plugins: [react()],
-  define: { __APP_VERSION__: JSON.stringify(appVersion()) },
-  server: {
-    ...(command === 'serve' ? devServer() : {}),
-    strictPort: true,
-    proxy: { '/api': 'http://127.0.0.1:3000' },
-  },
-}));
+export default defineConfig(({ command }) => {
+  // `vite preview` reports command 'serve' too; only `vite build` skips the binding.
+  const bind = command === 'serve' ? devServer() : {};
+  return {
+    plugins: [react()],
+    define: { __APP_VERSION__: JSON.stringify(appVersion()) },
+    server: {
+      ...bind,
+      strictPort: true,
+      proxy: { '/api': 'http://127.0.0.1:3000' },
+    },
+    preview: {
+      ...bind,
+      port: 5173,
+      strictPort: true,
+      proxy: { '/api': 'http://127.0.0.1:3000' },
+    },
+  };
+});
