@@ -8,13 +8,25 @@ export type Agent = {
   model: string;
   level: string;
   webAccess: boolean;
+  /** Cap on task runs per day. A Postgres numeric, so it may arrive as a string. */
+  dailyBudgetUsd: number | string;
+  /** Only in the agent list: when the newest message was written. */
+  lastMessageAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
-export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess'>;
+export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess'> & {
+  dailyBudgetUsd: number;
+};
 
-export type ModelOption = { id: string; name: string; levels: string[] };
+export type ModelOption = {
+  id: string;
+  name: string;
+  levels: string[];
+  /** Whether the model can run tasks. */
+  tasks?: { ok: boolean; reason?: 'no-price' | 'no-mixed-tools' };
+};
 export type ProviderOption = { id: string; name: string; models: ModelOption[] };
 
 /** One web search or page read, shown as a row in the answer. */
@@ -48,6 +60,11 @@ export type StoredMessage = {
   inputTokens: number | null;
   outputTokens: number | null;
   error: string | null;
+  /** Set on messages a task run posted; the title is joined in by the backend. */
+  taskId?: string | null;
+  taskTitle?: string | null;
+  /** A notice from the backend itself, not the model. */
+  system?: boolean;
   createdAt: string;
 };
 
@@ -58,9 +75,65 @@ export type MessageMeta = {
   inputTokens?: number;
   outputTokens?: number;
   error?: string;
+  taskId?: string;
+  taskTitle?: string;
+  system?: boolean;
 };
 
 export type ChatMessage = UIMessage<MessageMeta, { activity: Activity; sources: { sources: Source[] } }>;
+
+export type Schedule = { type: 'cron'; expr: string } | { type: 'once'; at: string };
+export type TaskStatus = 'active' | 'paused' | 'done' | 'failed' | 'cancelled';
+export type RunStatus = 'running' | 'done' | 'failed' | 'stopped' | 'skipped_budget';
+
+export type TaskRun = {
+  id: string;
+  taskId: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: RunStatus;
+  content: string | null;
+  parts: StoredPart[] | null;
+  notifications: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cost: number | string | null;
+  error: string | null;
+};
+
+export type Task = {
+  id: string;
+  agentId: string;
+  title: string;
+  instructions: string;
+  schedule: Schedule;
+  scheduleText: string;
+  notes: string | null;
+  status: TaskStatus;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRun?: TaskRun | null;
+};
+
+export type TaskList = {
+  tasks: Task[];
+  taskCostToday: number | string;
+  chatCostToday: number | string;
+  dailyBudgetUsd: number | string;
+};
+
+export const RUNS_PAGE = 20;
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** The backend's own message, when it sent one. */
+    readonly detail?: string,
+  ) {
+    super(message);
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -69,9 +142,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+    throw new ApiError(body.error ?? `${res.status} ${res.statusText}`, res.status, body.error);
   }
-  return (res.status === 204 ? undefined : await res.json()) as T;
+  // 204 and other bodiless successes.
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }
 
 export const api = {
@@ -84,6 +159,18 @@ export const api = {
   stopAgent: (id: string) => request<void>(`/agents/${id}/stop`, { method: 'POST' }),
   messages: async (id: string): Promise<ChatMessage[]> =>
     (await request<StoredMessage[]>(`/agents/${id}/messages`)).map(toChatMessage),
+  tasks: (agentId: string) => request<TaskList>(`/agents/${agentId}/tasks`),
+  taskRuns: (taskId: string, offset = 0) => request<TaskRun[]>(`/tasks/${taskId}/runs?offset=${offset}`),
+  setTaskStatus: (taskId: string, status: 'active' | 'paused' | 'cancelled') =>
+    request<unknown>(`/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  runTask: (taskId: string) => request<unknown>(`/tasks/${taskId}/run`, { method: 'POST' }),
+  deleteTask: (taskId: string) => request<void>(`/tasks/${taskId}`, { method: 'DELETE' }),
+  /** Rejects with a 404 when push isn't configured. */
+  pushKey: () => request<{ publicKey: string }>('/push/key'),
+  pushSubscribe: (subscription: PushSubscriptionJSON) =>
+    request<unknown>('/push/subscribe', { method: 'POST', body: JSON.stringify(subscription) }),
+  pushUnsubscribe: (endpoint: string) =>
+    request<unknown>('/push/subscribe', { method: 'DELETE', body: JSON.stringify({ endpoint }) }),
 };
 
 function toChatMessage(m: StoredMessage): ChatMessage {
@@ -98,6 +185,9 @@ function toChatMessage(m: StoredMessage): ChatMessage {
       inputTokens: m.inputTokens ?? undefined,
       outputTokens: m.outputTokens ?? undefined,
       error: m.error ?? undefined,
+      taskId: m.taskId ?? undefined,
+      taskTitle: m.taskTitle ?? undefined,
+      system: m.system || undefined,
     },
   };
 }

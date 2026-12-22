@@ -36,6 +36,15 @@ The MVP is a strict subset of [ARCHITECTURE.md](ARCHITECTURE.md). Everything it 
 - `level` uses the AI SDK's provider-independent `reasoning` option, which each provider package translates to its own setting (thinking/effort, `reasoningEffort`, `thinkingConfig`).
 - The levels offered for a model come from the AI SDK's built-in model catalog: `default` (the provider decides), plus whichever of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` the model supports. Models without reasoning, or not in the catalog, offer only `default`. A stored level the model doesn't support falls back to `default`.
 
+### Scheduled tasks
+
+Specified in [specs/2026-12-22-scheduled-tasks.md](specs/2026-12-22-scheduled-tasks.md).
+
+- Agents create, list, change and cancel their own tasks with tools (cron in `TZ`, or a single time; at most every 15 minutes; at most 20 per agent). Each agent has a Tasks panel where the user can pause, resume, run now, cancel and delete.
+- A run doesn't post into the conversation. The agent calls `notify_user` when there's something to tell, which posts a message and sends Web Push (VAPID keys in `.env`).
+- A daily cost cap per agent (default $10) on task runs only, from per-model prices in `config/models.json`. Models without a price can't run tasks.
+- Scheduling runs in the backend from Postgres, not Redis/BullMQ.
+
 ### Web app
 
 Three screens, responsive for desktop and mobile:
@@ -65,8 +74,8 @@ Three screens, responsive for desktop and mobile:
 
 ## Out of scope
 
-Execution containers, the browser and takeover, tools and MCP, Redis/BullMQ, durable runs, memory, context compaction, scheduled tasks, notifications, approvals, budgets and cost limits, authentication.
+Execution containers, the browser and takeover, MCP, Redis/BullMQ, durable runs, memory, context compaction, approvals, platform-wide or monthly budgets, quiet hours, authentication.
 
 ## Likely next step
 
-Scheduled tasks and push notifications: an agent that does something on its own and posts the result into its conversation. That is where Redis/BullMQ comes in.
+Redis/BullMQ, once task runs need retries, queueing or recovery mid-step; memory and context compaction, once long conversations get expensive.

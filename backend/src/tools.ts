@@ -20,6 +20,15 @@ function catalogTools(caps: unknown): Record<string, unknown> | undefined {
   return language?.capabilities?.tools;
 }
 
+/**
+ * Whether the model can combine provider tools with our function tools. Only Gemini models
+ * whose catalog entry says `tools.mixed: true` can; other providers always can.
+ */
+export function canMixTools(provider: string, model: string): boolean {
+  if (provider !== 'google') return true;
+  return catalogTools(googleModelCapabilities(model))?.mixed === true;
+}
+
 const fetchPageTool = tool({
   description:
     'Downloads a web page and returns its main content as Markdown. Use it to read a specific URL, ' +

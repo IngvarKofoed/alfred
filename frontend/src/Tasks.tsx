@@ -1,0 +1,269 @@
+import { useEffect, useState } from 'react';
+import { AnswerParts } from './AnswerParts';
+import {
+  api,
+  ApiError,
+  RUNS_PAGE,
+  type ChatMessage,
+  type ModelOption,
+  type RunStatus,
+  type Task,
+  type TaskList,
+  type TaskRun,
+} from './api';
+import { noTasksText } from './tasks';
+
+type Props = {
+  list?: TaskList;
+  error?: string;
+  /** The agent's current model, to say when it can't run tasks. */
+  model?: ModelOption;
+  reload: () => Promise<void>;
+};
+
+const RUN_LABELS: Record<RunStatus, string> = {
+  running: 'running',
+  done: 'done',
+  failed: 'failed',
+  stopped: 'stopped',
+  skipped_budget: 'skipped (budget)',
+};
+
+export function Tasks({ list, error, model, reload }: Props) {
+  const running = list?.tasks.some((t) => t.lastRun?.status === 'running');
+
+  // Runs aren't streamed, so check more often while one is in progress.
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => void reload(), 5000);
+    return () => clearInterval(timer);
+  }, [running, reload]);
+
+  if (!list) return error ? <div className="center error">{error}</div> : <div className="center">Loading…</div>;
+
+  const current = list.tasks.filter((t) => t.status === 'active' || t.status === 'paused');
+  const finished = list.tasks.filter((t) => t.status !== 'active' && t.status !== 'paused');
+
+  return (
+    <div className="tasks">
+      <div className="tasks-cost">
+        <span>
+          Tasks today: {money(list.taskCostToday)} of {money(list.dailyBudgetUsd)}
+        </span>
+        <span>Chat today: {money(list.chatCostToday)}</span>
+      </div>
+      {model?.tasks && !model.tasks.ok && <p className="notice">{noTasksText(model.tasks.reason)}</p>}
+      {error && <p className="error">{error}</p>}
+
+      {current.length === 0 && <p className="empty">No active tasks. Ask the agent in the chat to set one up.</p>}
+      {current.map((t) => (
+        <TaskCard key={t.id} task={t} reload={reload} />
+      ))}
+
+      {finished.length > 0 && (
+        <details className="finished">
+          <summary>Finished ({finished.length})</summary>
+          <div className="finished-list">
+            {finished.map((t) => (
+              <TaskCard key={t.id} task={t} reload={reload} />
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const current = task.status === 'active' || task.status === 'paused';
+  const last = task.lastRun;
+  const running = last?.status === 'running';
+  const canRun = current || (task.status === 'failed' && task.schedule.type === 'once');
+
+  const act = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (err) {
+      const conflict = err instanceof ApiError && err.status === 409;
+      setError(
+        conflict
+          ? (err.detail ?? "Can't do that right now: the task is busy or has changed. Try again shortly.")
+          : (err as Error).message,
+      );
+    }
+    await reload();
+    setBusy(false);
+  };
+
+  return (
+    <section className="task">
+      <div className="task-head">
+        <h3>{task.title}</h3>
+        <span className={`badge badge-${running ? 'running' : task.status}`}>{running ? 'running' : task.status}</span>
+      </div>
+      <div className="task-info">
+        <span>{task.scheduleText}</span>
+        {task.status === 'active' && task.nextRunAt && (
+          <span title={dateTime(task.nextRunAt)}>Next run {relative(task.nextRunAt)}</span>
+        )}
+        <span title={last ? dateTime(last.startedAt) : undefined}>
+          {last ? `Last run ${RUN_LABELS[last.status]}, ${relative(last.startedAt, true)}` : 'Not run yet'}
+        </span>
+      </div>
+      {task.status === 'failed' && last?.error && <p className="error">{last.error}</p>}
+      {error && <p className="error">{error}</p>}
+
+      <div className="task-actions">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide runs' : 'Show runs'}
+        </button>
+        {current && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => act(() => api.setTaskStatus(task.id, task.status === 'paused' ? 'active' : 'paused'))}
+          >
+            {task.status === 'paused' ? 'Resume' : 'Pause'}
+          </button>
+        )}
+        {canRun && (
+          <button type="button" disabled={busy || running} onClick={() => act(() => api.runTask(task.id))}>
+            Run now
+          </button>
+        )}
+        {current && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (confirm(`Cancel the task "${task.title}"? Only the agent can start it again.`)) {
+                void act(() => api.setTaskStatus(task.id, 'cancelled'));
+              }
+            }}
+          >
+            Cancel
+          </button>
+        )}
+        <button
+          type="button"
+          className="danger"
+          disabled={busy}
+          onClick={() => {
+            if (confirm(`Delete the task "${task.title}" and its run history?`)) void act(() => api.deleteTask(task.id));
+          }}
+        >
+          Delete
+        </button>
+      </div>
+
+      {open && <Runs task={task} />}
+    </section>
+  );
+}
+
+function Runs({ task }: { task: Task }) {
+  const [runs, setRuns] = useState<TaskRun[]>();
+  const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+  const lastRun = `${task.lastRun?.id} ${task.lastRun?.status}`;
+
+  // The newest page, again whenever the task's last run changes. Older pages stay loaded.
+  useEffect(() => {
+    let stale = false;
+    api.taskRuns(task.id).then(
+      (page) => {
+        if (stale) return;
+        setError(undefined);
+        setRuns((old) => {
+          if (!old) setMore(page.length === RUNS_PAGE);
+          return mergeRuns(old ?? [], page);
+        });
+      },
+      (err: Error) => !stale && setError(err.message),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [task.id, lastRun]);
+
+  const loadMore = async () => {
+    setLoading(true);
+    try {
+      const page = await api.taskRuns(task.id, runs?.length ?? 0);
+      setRuns((old) => mergeRuns(old ?? [], page));
+      setMore(page.length === RUNS_PAGE);
+      setError(undefined);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div className="runs">
+      {error && <p className="error">{error}</p>}
+      {!runs && !error && <p className="empty">Loading…</p>}
+      {runs?.length === 0 && <p className="empty">No runs yet.</p>}
+      {runs?.map((run) => (
+        <Run key={run.id} run={run} />
+      ))}
+      {more && (
+        <button type="button" onClick={loadMore} disabled={loading}>
+          Show older runs
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Run({ run }: { run: TaskRun }) {
+  const parts: ChatMessage['parts'] = run.parts ?? (run.content ? [{ type: 'text', text: run.content }] : []);
+  return (
+    <article className="run">
+      <div className="run-head">
+        <span>{dateTime(run.startedAt)}</span>
+        <span className={run.status === 'failed' ? 'activity-error' : undefined}>{RUN_LABELS[run.status]}</span>
+        {run.cost != null && <span>{money(run.cost)}</span>}
+        {run.notifications > 0 && <span className="badge badge-active">notified</span>}
+      </div>
+      <AnswerParts parts={parts} live={run.status === 'running'} />
+      {run.error && <p className="error">{run.error}</p>}
+    </article>
+  );
+}
+
+/** Newest first; a run in `page` replaces the older copy of itself. */
+function mergeRuns(old: TaskRun[], page: TaskRun[]): TaskRun[] {
+  const byId = new Map([...old, ...page].map((r) => [r.id, r]));
+  return [...byId.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+}
+
+/** Two decimals, more for amounts that would otherwise show as $0.00. */
+function money(value: number | string): string {
+  const n = Number(value);
+  return `$${n > 0 && n < 0.1 ? n.toFixed(4) : n.toFixed(2)}`;
+}
+
+function dateTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+const relativeFormat = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+
+/** "in 5 minutes", "2 hours ago". A future time that has passed is "due now". */
+function relative(iso: string, past = false): string {
+  const seconds = (Date.parse(iso) - Date.now()) / 1000;
+  if (!past && seconds <= 0) return 'due now';
+  const abs = Math.abs(seconds);
+  if (abs < 60) return past ? 'just now' : 'in less than a minute';
+  if (abs < 3600) return relativeFormat.format(Math.round(seconds / 60), 'minute');
+  if (abs < 86_400) return relativeFormat.format(Math.round(seconds / 3600), 'hour');
+  return relativeFormat.format(Math.round(seconds / 86_400), 'day');
+}

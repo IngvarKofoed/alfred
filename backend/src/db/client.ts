@@ -6,7 +6,7 @@ const migrationsFolder = resolve(import.meta.dirname, '../../drizzle');
 
 /**
  * Postgres when DATABASE_URL is set (Docker Compose), otherwise an embedded
- * PGlite database in <repo>/data/pglite for local development.
+ * PGlite database in <repo>/data/pglite (or PGLITE_DIR) for local development.
  */
 async function connect() {
   const url = process.env.DATABASE_URL;
@@ -19,8 +19,9 @@ async function connect() {
   }
   const { drizzle } = await import('drizzle-orm/pglite');
   const { migrate } = await import('drizzle-orm/pglite/migrator');
-  const dataDir = resolve(import.meta.dirname, '../../../data/pglite');
-  mkdirSync(dataDir, { recursive: true });
+  // PGLITE_DIR redirects it, e.g. to a scratch copy or `memory://` for tests.
+  const dataDir = process.env.PGLITE_DIR || resolve(import.meta.dirname, '../../../data/pglite');
+  if (!dataDir.includes('://')) mkdirSync(dataDir, { recursive: true });
   const db = drizzle(dataDir, { schema });
   await migrate(db, { migrationsFolder });
   // Both drivers expose the same query API; type as the Postgres one.

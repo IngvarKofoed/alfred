@@ -2,13 +2,21 @@ import { useCallback, useEffect, useState } from 'react';
 import { AgentSettings } from './AgentSettings';
 import { api, modelName, type Agent, type ChatMessage, type ProviderOption } from './api';
 import { Chat } from './Chat';
+import { EnableNotifications } from './EnableNotifications';
+import { useRefresh } from './refresh';
+import { Tasks } from './Tasks';
+import { useTasks } from './tasks';
+import { isUnread, markOpened } from './unread';
 
-type Route = { view: 'home' } | { view: 'new' } | { view: 'chat' | 'settings'; id: string };
+type Route = { view: 'home' } | { view: 'new' } | { view: 'chat' | 'settings' | 'tasks'; id: string };
 
 function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
   if (parts[0] === 'new') return { view: 'new' };
-  if (parts[0] === 'a' && parts[1]) return { view: parts[2] === 'settings' ? 'settings' : 'chat', id: parts[1] };
+  if (parts[0] === 'a' && parts[1]) {
+    const view = parts[2] === 'settings' || parts[2] === 'tasks' ? parts[2] : 'chat';
+    return { view, id: parts[1] };
+  }
   return { view: 'home' };
 }
 
@@ -38,13 +46,40 @@ export function App() {
   }, []);
 
   const upsert = useCallback((agent: Agent) => {
-    setAgents((list = []) => (list.some((a) => a.id === agent.id) ? list.map((a) => (a.id === agent.id ? agent : a)) : [...list, agent]));
+    // Saving returns the agent without lastMessageAt, so keep the fields we already have.
+    setAgents((list = []) =>
+      list.some((a) => a.id === agent.id) ? list.map((a) => (a.id === agent.id ? { ...a, ...agent } : a)) : [...list, agent],
+    );
   }, []);
+
+  const current = 'id' in route ? agents?.find((a) => a.id === route.id) : undefined;
+  const tasks = useTasks(current?.id, route.view);
+
+  // For the unread dots.
+  const reloadAgents = useCallback(() => {
+    api.agents().then(setAgents, () => undefined);
+  }, []);
+  useRefresh(reloadAgents);
+
+  const { reload: reloadTasks } = tasks;
+  const onAnswered = useCallback(() => {
+    reloadAgents();
+    void reloadTasks();
+  }, [reloadAgents, reloadTasks]);
+
+  // Also marked on leaving, to cover what arrived while the chat was open.
+  const openChat = route.view === 'chat' ? current?.id : undefined;
+  const openLastMessageAt = openChat ? current?.lastMessageAt : undefined;
+  useEffect(() => {
+    if (!openChat) return;
+    markOpened(openChat, openLastMessageAt);
+    return () => markOpened(openChat, openLastMessageAt);
+  }, [openChat, openLastMessageAt]);
 
   if (loadError) return <div className="center error">Could not reach the backend: {loadError}</div>;
   if (!agents) return <div className="center">Loading…</div>;
 
-  const current = 'id' in route ? agents.find((a) => a.id === route.id) : undefined;
+  const activeTasks = tasks.list?.tasks.filter((t) => t.status === 'active').length;
   const showMain = route.view !== 'home';
 
   return (
@@ -63,10 +98,14 @@ export function App() {
           {agents.map((a) => (
             <a key={a.id} href={`#/a/${a.id}`} className={current?.id === a.id ? 'active' : undefined}>
               <strong>{a.name}</strong>
+              {a.id !== openChat && isUnread(a.id, a.lastMessageAt) && (
+                <span className="unread" role="img" aria-label="Unread messages" />
+              )}
               <small>{modelName(providers, a.provider, a.model)}</small>
             </a>
           ))}
         </nav>
+        <EnableNotifications />
       </aside>
 
       <main>
@@ -93,11 +132,13 @@ export function App() {
                 ‹
               </a>
               <h2>{current.name}</h2>
-              {route.view === 'chat' ? (
-                <a href={`#/a/${current.id}/settings`}>Settings</a>
-              ) : (
-                <a href={`#/a/${current.id}`}>Chat</a>
-              )}
+              {route.view !== 'chat' && <a href={`#/a/${current.id}`}>Chat</a>}
+              <a href={`#/a/${current.id}/tasks`} aria-current={route.view === 'tasks' ? 'page' : undefined}>
+                Tasks{activeTasks ? <span className="count">{activeTasks}</span> : null}
+              </a>
+              <a href={`#/a/${current.id}/settings`} aria-current={route.view === 'settings' ? 'page' : undefined}>
+                Settings
+              </a>
             </div>
             {route.view === 'settings' ? (
               <AgentSettings
@@ -114,8 +155,22 @@ export function App() {
                 }}
                 onCancel={() => go(`#/a/${current.id}`)}
               />
+            ) : route.view === 'tasks' ? (
+              <Tasks
+                key={current.id}
+                list={tasks.list}
+                error={tasks.error}
+                model={providers.find((p) => p.id === current.provider)?.models.find((m) => m.id === current.model)}
+                reload={tasks.reload}
+              />
             ) : (
-              <ChatLoader key={current.id} agent={current} providers={providers} onAgentChange={upsert} />
+              <ChatLoader
+                key={current.id}
+                agent={current}
+                providers={providers}
+                onAgentChange={upsert}
+                onAnswered={onAnswered}
+              />
             )}
           </>
         )}
@@ -125,7 +180,12 @@ export function App() {
 }
 
 /** Loads the stored conversation before mounting Chat, since useChat takes its initial messages once. */
-function ChatLoader(props: { agent: Agent; providers: ProviderOption[]; onAgentChange: (a: Agent) => void }) {
+function ChatLoader(props: {
+  agent: Agent;
+  providers: ProviderOption[];
+  onAgentChange: (a: Agent) => void;
+  onAnswered: () => void;
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>();
   const [error, setError] = useState<string>();
   useEffect(() => {

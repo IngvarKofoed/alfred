@@ -4,6 +4,7 @@ import { anthropic, anthropicModelCapabilities } from '@ai-sdk/anthropic';
 import { google, googleModelCapabilities } from '@ai-sdk/google';
 import { openai, openaiModelCapabilities } from '@ai-sdk/openai';
 import type { LanguageModel } from 'ai';
+import { canMixTools } from './tools.js';
 
 /** Values of the AI SDK's provider-independent `reasoning` call option. */
 type SdkReasoning = 'provider-default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -34,7 +35,10 @@ const providers = {
 
 export type ProviderId = keyof typeof providers;
 
-type ModelsFile = Record<string, { name: string; models: { id: string; name: string }[] }>;
+/** USD per million tokens. */
+export type Price = { input: number; output: number };
+
+type ModelsFile = Record<string, { name: string; models: { id: string; name: string; price?: Price }[] }>;
 
 const modelsFile = process.env.MODELS_FILE ?? resolve(import.meta.dirname, '../../config/models.json');
 const modelsConfig = JSON.parse(readFileSync(modelsFile, 'utf8')) as ModelsFile;
@@ -62,7 +66,32 @@ export function levelsFor(provider: ProviderId, modelId: string): Level[] {
   return ['default', ...SDK_LEVELS.filter((l) => levels.has(l))] as Level[];
 }
 
-export type ModelOption = { id: string; name: string; levels: Level[] };
+/** The model's price from config/models.json, if it has a valid one. */
+export function priceFor(provider: string, modelId: string): Price | undefined {
+  const entry = Object.hasOwn(modelsConfig, provider) ? modelsConfig[provider] : undefined;
+  const price = entry?.models.find((m) => m.id === modelId)?.price;
+  const valid = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  return price && valid(price.input) && valid(price.output) ? { input: price.input, output: price.output } : undefined;
+}
+
+export type TaskSupport = { ok: true } | { ok: false; reason: 'no-price' | 'no-mixed-tools' };
+
+/** Whether an agent on this model can have and run tasks (docs/specs/2026-12-22-scheduled-tasks.md). */
+export function taskSupport(provider: string, modelId: string): TaskSupport {
+  if (!priceFor(provider, modelId)) return { ok: false, reason: 'no-price' };
+  if (!canMixTools(provider, modelId)) return { ok: false, reason: 'no-mixed-tools' };
+  return { ok: true };
+}
+
+/** The reason in words, for the model and for failed runs. */
+export function taskSupportText(support: TaskSupport): string {
+  if (support.ok) return '';
+  return support.reason === 'no-price'
+    ? 'no price for this model in config/models.json, so it can\'t run tasks'
+    : 'this model can\'t combine its web tools with task tools, so it can\'t run tasks';
+}
+
+export type ModelOption = { id: string; name: string; levels: Level[]; price?: Price; tasks: TaskSupport };
 export type ProviderOption = { id: ProviderId; name: string; models: ModelOption[] };
 
 /** Providers from config/models.json whose API key is set. */
@@ -72,7 +101,7 @@ export function availableProviders(): ProviderOption[] {
     .map(([id, p]) => ({
       id,
       name: p.name,
-      models: p.models.map((m) => ({ ...m, levels: levelsFor(id, m.id) })),
+      models: p.models.map((m) => ({ ...m, levels: levelsFor(id, m.id), tasks: taskSupport(id, m.id) })),
     }));
 }
 

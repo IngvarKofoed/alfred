@@ -1,8 +1,43 @@
-// Alfred service worker. Makes the app installable as a PWA and is where Web Push
-// will be handled later. It deliberately caches nothing: the app needs the backend
-// to be useful, and stale cached code would be worse than a clear network error.
+// Alfred service worker. Makes the app installable as a PWA and shows Web Push
+// notifications. It deliberately caches nothing: the app needs the backend to be
+// useful, and stale cached code would be worse than a clear network error.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', () => {
   // No respondWith: every request goes to the network as usual.
+});
+
+const windows = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data?.json() ?? {};
+  } catch {
+    data = { body: event.data?.text() };
+  }
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(data.title || 'Alfred', {
+        body: data.body,
+        icon: '/icon-192.png',
+        data: { url: data.url || '/' },
+      }),
+      windows().then((list) => list.forEach((client) => client.postMessage({ type: 'refresh' }))),
+    ]),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = event.notification.data?.url || '/';
+  event.waitUntil(
+    windows().then(async ([client]) => {
+      if (!client) return self.clients.openWindow(url);
+      // The page navigates itself (see main.tsx): client.navigate() would reload it, and
+      // fails for windows this worker doesn't control.
+      client.postMessage({ type: 'navigate', url });
+      await client.focus();
+    }),
+  );
 });

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, type Agent, type AgentInput, type ProviderOption } from './api';
 import { ModelPicker } from './ModelPicker';
+import { noTasksText } from './tasks';
 
 type Props = {
   agent?: Agent;
@@ -19,15 +20,19 @@ const searchNames: Record<string, string> = {
 export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }: Props) {
   const firstProvider = providers[0];
   const [form, setForm] = useState<AgentInput>(
-    agent ?? {
+    (agent && { ...agent, dailyBudgetUsd: Number(agent.dailyBudgetUsd ?? 10) }) ?? {
       name: '',
       instructions: '',
       provider: firstProvider?.id ?? '',
       model: firstProvider?.models[0]?.id ?? '',
       level: 'default',
       webAccess: true,
+      dailyBudgetUsd: 10,
     },
   );
+  // Kept as text so the field can be emptied while typing.
+  const [budget, setBudget] = useState(String(Number(agent?.dailyBudgetUsd ?? 10)));
+  const tasks = providers.find((p) => p.id === form.provider)?.models.find((m) => m.id === form.model)?.tasks;
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -36,7 +41,8 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
     setBusy(true);
     setError(undefined);
     try {
-      onSaved(agent ? await api.updateAgent(agent.id, form) : await api.createAgent(form));
+      const input = { ...form, dailyBudgetUsd: Number(budget) };
+      onSaved(agent ? await api.updateAgent(agent.id, input) : await api.createAgent(input));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -81,6 +87,8 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
 
       <ModelPicker providers={providers} value={form} onChange={(sel) => setForm({ ...form, ...sel })} />
 
+      {tasks && !tasks.ok && <p className="notice">{noTasksText(tasks.reason)}</p>}
+
       <label className="checkbox">
         <input
           type="checkbox"
@@ -91,6 +99,21 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
           Web access
           <small>{searchNames[form.provider] ?? 'Web search'} and page reading</small>
         </span>
+      </label>
+
+      <label className="field">
+        <span>Daily budget (USD)</span>
+        <input
+          type="number"
+          inputMode="decimal"
+          min={0}
+          max={1000}
+          step="any"
+          required
+          value={budget}
+          onChange={(e) => setBudget(e.target.value)}
+        />
+        <small>Limits what task runs may spend per day. Chat doesn't count.</small>
       </label>
 
       {error && <p className="error">{error}</p>}

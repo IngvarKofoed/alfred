@@ -207,6 +207,7 @@ A responsive React/TypeScript (Vite) PWA with:
 
 - **PostgreSQL with pgvector**, accessed through Drizzle: agents, messages (one conversation per agent), run and step state, memory, approvals, activity log, cost records, push subscriptions.
 - **Redis with BullMQ**: step jobs, scheduled (repeatable) tasks, per-agent concurrency and retries.
+  - Until BullMQ is added, scheduled tasks run from a loop in the backend that reads due tasks from Postgres (see changelog `scheduled-tasks`). All task state is in Postgres, so the move to BullMQ changes the runner, not the data.
 - **Docker volumes**: per-agent browser profile and workspace.
 
 ## 11. Access

@@ -1,27 +1,22 @@
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import Markdown, { type Components } from 'react-markdown';
-import {
-  api,
-  modelName,
-  type Activity,
-  type Agent,
-  type ChatMessage,
-  type ProviderOption,
-  type Source,
-} from './api';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { AnswerParts } from './AnswerParts';
+import { api, modelName, type Agent, type ChatMessage, type ProviderOption } from './api';
 import { levelLabel, ModelPicker, type Selection } from './ModelPicker';
+import { useRefresh } from './refresh';
 
 type Props = {
   agent: Agent;
   initialMessages: ChatMessage[];
   providers: ProviderOption[];
   onAgentChange: (agent: Agent) => void;
+  /** An answer finished; it may have changed the agent's tasks. */
+  onAnswered: () => void;
 };
 
 /** The agent's single, ongoing conversation. Mount with key={agent.id}. */
-export function Chat({ agent, initialMessages, providers, onAgentChange }: Props) {
+export function Chat({ agent, initialMessages, providers, onAgentChange, onAnswered }: Props) {
   const transport = useMemo(
     () =>
       new DefaultChatTransport<ChatMessage>({
@@ -36,7 +31,7 @@ export function Chat({ agent, initialMessages, providers, onAgentChange }: Props
     [agent.id],
   );
 
-  const { messages, sendMessage, status, error, stop, clearError } = useChat<ChatMessage>({
+  const { messages, setMessages, sendMessage, status, error, stop, clearError } = useChat<ChatMessage>({
     id: agent.id,
     messages: initialMessages,
     transport,
@@ -47,15 +42,48 @@ export function Chat({ agent, initialMessages, providers, onAgentChange }: Props
   const bottom = useRef<HTMLDivElement>(null);
   const busy = status === 'submitted' || status === 'streaming';
 
+  const list = useRef<HTMLDivElement>(null);
+  /** Set when a reload adds messages while the user is reading further up. */
+  const keepPosition = useRef(false);
+
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' });
+    if (keepPosition.current) keepPosition.current = false;
+    else bottom.current?.scrollIntoView({ block: 'end' });
   }, [messages, status]);
+
+  const latest = useRef({ messages, busy, sends: 0 });
+  latest.current.messages = messages;
+  latest.current.busy = busy;
+
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    if (wasBusy.current && !busy) onAnswered();
+    wasBusy.current = busy;
+  }, [busy, onAnswered]);
+
+  // Picks up messages that task runs posted. Never while an answer is streaming.
+  useRefresh(async () => {
+    if (latest.current.busy) return;
+    const { sends } = latest.current;
+    const stored = await api.messages(agent.id).catch(() => undefined);
+    // Discard a response that a newer message has overtaken.
+    if (!stored || latest.current.busy || latest.current.sends !== sends) return;
+    const current = latest.current.messages;
+    const ids = new Set(stored.map((m) => m.id));
+    // Keep what the server doesn't have (yet), e.g. a stopped answer still being saved.
+    const next = [...stored, ...current.filter((m) => !ids.has(m.id))];
+    if (sameMessages(current, next)) return;
+    const el = list.current;
+    keepPosition.current = Boolean(el && el.scrollHeight - el.scrollTop - el.clientHeight > 80);
+    setMessages(next);
+  });
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     const text = input.trim();
     if (!text || busy) return;
     clearError();
+    latest.current.sends++;
     void sendMessage({ text });
     setInput('');
   };
@@ -83,7 +111,7 @@ export function Chat({ agent, initialMessages, providers, onAgentChange }: Props
         {pickerError && <span className="error">{pickerError}</span>}
       </div>
 
-      <div className="messages">
+      <div className="messages" ref={list}>
         {messages.length === 0 && <p className="empty">This is the start of your conversation with {agent.name}.</p>}
         {messages.map((m, i) => (
           <MessageView key={m.id} message={m} providers={providers} live={busy && i === messages.length - 1} />
@@ -136,6 +164,15 @@ function MessageView({ message, providers, live }: MessageViewProps) {
     return <div className="message user">{message.parts.map((p) => (p.type === 'text' ? p.text : '')).join('')}</div>;
   }
 
+  if (meta?.system) {
+    return (
+      <div className="message assistant system-notice">
+        <div className="message-label">Alfred notice{meta.taskTitle && ` · ${meta.taskTitle}`}</div>
+        <AnswerParts parts={message.parts} live={false} />
+      </div>
+    );
+  }
+
   const tokens =
     meta?.inputTokens != null && meta.outputTokens != null
       ? `${meta.inputTokens.toLocaleString()} in · ${meta.outputTokens.toLocaleString()} out`
@@ -146,6 +183,15 @@ function MessageView({ message, providers, live }: MessageViewProps) {
 
   return (
     <div className="message assistant">
+      {meta?.taskId && (
+        <div className="message-label">
+          From task{meta.taskTitle && (
+            <>
+              : <em>{meta.taskTitle}</em>
+            </>
+          )}
+        </div>
+      )}
       <AnswerParts parts={message.parts} live={live} />
       {meta?.error && <p className="error">{meta.error}</p>}
       {footer && <div className="meta">{footer}</div>}
@@ -153,120 +199,8 @@ function MessageView({ message, providers, live }: MessageViewProps) {
   );
 }
 
-type Block =
-  | { type: 'reasoning'; text: string }
-  | { type: 'text'; text: string }
-  | { type: 'activity'; activity: Activity };
-
-/** The answer's text, reasoning and activity rows in order, followed by its sources. */
-function AnswerParts({ parts, live }: { parts: ChatMessage['parts']; live: boolean }) {
-  const blocks: Block[] = [];
-  const sources = new Map<string, Source>();
-
-  // Other part types (step starts, raw tool calls, source-url) are not shown.
-  for (const part of parts) {
-    if (part.type === 'reasoning' && part.text) {
-      const last = blocks[blocks.length - 1];
-      if (last?.type === 'reasoning') last.text += `\n\n${part.text}`;
-      else blocks.push({ type: 'reasoning', text: part.text });
-    } else if (part.type === 'text' && part.text) {
-      blocks.push({ type: 'text', text: part.text });
-    } else if (part.type === 'data-activity') {
-      blocks.push({ type: 'activity', activity: part.data });
-    } else if (part.type === 'data-sources') {
-      for (const source of part.data.sources) sources.set(source.url, source);
-    }
-  }
-
-  return (
-    <>
-      {blocks.map((block, i) => {
-        if (block.type === 'reasoning') {
-          return (
-            <details className="reasoning" key={i}>
-              <summary>Reasoning</summary>
-              <div className="reasoning-text">{block.text}</div>
-            </details>
-          );
-        }
-        if (block.type === 'activity') return <ActivityRow key={i} activity={block.activity} live={live} />;
-        return (
-          <div className="markdown" key={i}>
-            <Markdown components={markdownComponents}>{block.text}</Markdown>
-          </div>
-        );
-      })}
-      {sources.size > 0 && (
-        <div className="sources">
-          <span>Sources</span>
-          <ul>
-            {[...sources.values()].map((source) => (
-              <li key={source.url}>
-                <ExternalLink href={source.url}>{source.title || parseUrl(source.url)?.hostname || source.url}</ExternalLink>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </>
-  );
-}
-
-function ActivityRow({ activity, live }: { activity: Activity; live: boolean }) {
-  const { kind, query, url, state, error } = activity;
-  return (
-    <div className="activity">
-      {kind === 'search' ? (
-        <>
-          Searched
-          {query && (
-            <>
-              : <em>{query}</em>
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          Read
-          {url && (
-            <>
-              : <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>
-            </>
-          )}
-        </>
-      )}
-      {/* A stopped answer can keep rows that never finished; only a live one is still working. */}
-      {state === 'running' && live && '…'}
-      {state === 'error' && <span className="activity-error"> {error || 'Failed'}</span>}
-    </div>
-  );
-}
-
-/** A link that opens in a new tab. Anything but http(s) is shown as plain text. */
-function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
-  const protocol = parseUrl(href)?.protocol;
-  if (protocol !== 'http:' && protocol !== 'https:') return <>{children}</>;
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  );
-}
-
-const markdownComponents: Components = {
-  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
-};
-
-function parseUrl(url: string): URL | undefined {
-  try {
-    return new URL(url);
-  } catch {
-    return undefined;
-  }
-}
-
-function hostAndPath(url: string): string {
-  const parsed = parseUrl(url);
-  if (!parsed?.host) return url;
-  return parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname);
+/** Whether two versions of the conversation show the same messages and text. */
+function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
+  const text = (m: ChatMessage) => m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
+  return a.length === b.length && a.every((m, i) => m.id === b[i].id && text(m) === text(b[i]));
 }
