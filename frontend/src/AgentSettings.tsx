@@ -64,7 +64,7 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
 
   return (
     <form className="settings" onSubmit={submit}>
-      <h2>{agent ? `${agent.name} settings` : 'New agent'}</h2>
+      {agent && <h2>{`${agent.name} settings`}</h2>}
 
       {providers.length === 0 && (
         <p className="notice">No LLM provider is available. Set at least one API key in .env and restart the backend.</p>

@@ -113,15 +113,23 @@ export function App() {
         {route.view === 'home' && <div className="center empty">Choose an agent or create a new one.</div>}
 
         {route.view === 'new' && (
-          <AgentSettings
-            providers={providers}
-            onSaved={(a) => {
-              upsert(a);
-              go(`#/a/${a.id}`);
-            }}
-            onDeleted={() => go('#/')}
-            onCancel={() => history.back()}
-          />
+          <>
+            <div className="main-header">
+              <a href="#/" className="back" aria-label="Back to agents">
+                ‹
+              </a>
+              <h2>New agent</h2>
+            </div>
+            <AgentSettings
+              providers={providers}
+              onSaved={(a) => {
+                upsert(a);
+                go(`#/a/${a.id}`);
+              }}
+              onDeleted={() => go('#/')}
+              onCancel={() => history.back()}
+            />
+          </>
         )}
 
         {'id' in route && !current && <div className="center error">Agent not found.</div>}

@@ -2,18 +2,52 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#16181d" />
     <meta name="description" content="Your personal AI agents" />
     <meta name="color-scheme" content="dark" />
-    <style>html { background: #16181d; color-scheme: dark; }</style>
+    <style>
+      :root {
+        --bg: #16181d;
+        --panel: #1d2027;
+        --panel-2: #252932;
+        --border: #2f343e;
+        --text: #e6e8eb;
+        --muted: #8b919c;
+        --accent: #6ea8fe;
+        --accent-text: #0d1b2e;
+        --danger: #f2777a;
+        --user: #2b3546;
+      }
+      html { background: var(--bg); color-scheme: dark; }
+    </style>
+    <script>
+      // Keeps <meta name="theme-color"> equal to the colour of the header at the top.
+      // The 720px breakpoint is duplicated in the @media (max-width: 720px) block in src/styles.css.
+      (() => {
+        const meta = document.querySelector('meta[name="theme-color"]');
+        const narrow = matchMedia('(max-width: 720px)');
+        const dark = matchMedia('(prefers-color-scheme: dark)');
+        const update = () => {
+          // Mirrors parseRoute in App.tsx: anything that isn't new or a/<id>… is home.
+          const [p0, p1] = location.hash.replace(/^#\/?/, '').split('/');
+          const home = !(p0 === 'new' || (p0 === 'a' && p1));
+          const v = narrow.matches && home ? '--panel' : '--bg';
+          meta.content = getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+        };
+        update();
+        addEventListener('hashchange', update);
+        narrow.addEventListener('change', update);
+        dark.addEventListener('change', update);
+      })();
+    </script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Alfred" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>Alfred</title>
   </head>
   <body>
