@@ -17,7 +17,7 @@ The MVP is a strict subset of [ARCHITECTURE.md](ARCHITECTURE.md). Everything it 
 | `instructions` | Personality and standing instructions; becomes the system prompt |
 | `provider` | LLM provider, e.g. `anthropic`, `openai`, `google` |
 | `model` | Model id from the provider's model list |
-| `level` | Reasoning level: `off`, `low`, `medium`, `high` |
+| `level` | Reasoning level: `default` or one the model supports (see below) |
 
 ### Conversation
 
@@ -31,16 +31,10 @@ The MVP is a strict subset of [ARCHITECTURE.md](ARCHITECTURE.md). Everything it 
 ### Providers, models and levels
 
 - Built on the Vercel AI SDK, with one provider package each for Anthropic, OpenAI and Google.
-- API keys come from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`). A provider is offered in the UI only if its key is set.
-- Models are listed in a config file per provider, with a display name and whether the model supports reasoning. Adding a model is a config change, not a code change.
-- `level` is mapped to each provider's own option in one place in the backend:
-
-| Level | Anthropic | OpenAI | Google |
-|---|---|---|---|
-| `off` | no extended thinking | lowest effort the model allows | no thinking budget |
-| `low` / `medium` / `high` | thinking / effort setting | `reasoningEffort` | `thinkingConfig` |
-
-  The exact option names and values are taken from the AI SDK version in use when this is built. For models that don't support reasoning, the level selector is disabled.
+- API keys and other secrets live in a `.env` file in the repository root (template: `.env.example`, never committed): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`. A provider is offered in the UI only if its key is set.
+- Models are listed per provider in `config/models.json`, with an id and a display name. Adding a model is a config change, not a code change.
+- `level` uses the AI SDK's provider-independent `reasoning` option, which each provider package translates to its own setting (thinking/effort, `reasoningEffort`, `thinkingConfig`).
+- The levels offered for a model come from the AI SDK's built-in model catalog: `default` (the provider decides), plus whichever of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` the model supports. Models without reasoning, or not in the catalog, offer only `default`. A stored level the model doesn't support falls back to `default`.
 
 ### Web app
 
@@ -53,6 +47,7 @@ Three screens, responsive for desktop and mobile:
 ### Running it
 
 - Docker Compose with three services: backend, frontend and Postgres. `restart: unless-stopped`.
+- In local development (`npm run dev`), the backend uses an embedded PGlite database in `data/` when `DATABASE_URL` is not set, so no Postgres install is needed.
 - Reached through Tailscale (`tailscale serve`). No login: only devices on the user's tailnet can reach it.
 
 ## Stack
