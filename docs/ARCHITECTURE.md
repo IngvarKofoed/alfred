@@ -1,0 +1,243 @@
+# Alfred — Architecture
+
+The architecture separates **agent intelligence and orchestration** (central backend) from **execution** (one sandboxed container per Dot).
+
+```text
+Ubuntu Host
+├── Central Services (network: alfred-core)
+│   ├── Node.js Backend
+│   │   ├── Agent Manager
+│   │   ├── Agent Runner (BullMQ workers)
+│   │   ├── Scheduler
+│   │   ├── Tool Manager / Approval Gate
+│   │   ├── Memory Service
+│   │   ├── Budget Manager
+│   │   ├── Browser Control Lease
+│   │   ├── Notification Service
+│   │   └── Execution Environment Manager
+│   ├── Docker Socket Proxy
+│   ├── React Web Application (PWA)
+│   ├── PostgreSQL / pgvector
+│   └── Redis / BullMQ
+│
+├── Agent Execution Containers (gVisor runtime, network: alfred-dot-<id>)
+│   ├── Dot A
+│   │   ├── Chromium (headful, persistent profile, CDP)
+│   │   ├── Xvfb + Openbox
+│   │   ├── x11vnc + noVNC
+│   │   ├── Execution Service
+│   │   └── Persistent Workspace
+│   ├── Dot B
+│   └── Dot N
+│
+└── Tailscale (tailscale serve → HTTPS)
+```
+
+## 1. Central backend
+
+A Node.js/TypeScript (Fastify) service responsible for:
+
+- managing Dots and their lifecycles
+- running agent loops and talking to LLM providers (Vercel AI SDK)
+- conversations, context management and long-term memory
+- scheduling and running background tasks
+- tools, MCP integrations, permissions and approvals
+- provisioning and controlling execution environments
+- notifications, activity logs and cost tracking
+
+Agent runtimes live in the backend, **not** inside the execution containers. LLM credentials and memory never enter a container.
+
+## 2. Durable agent execution
+
+All Dots share one backend process. A crash or a blocked event loop must not lose work, so agent runs are built to survive interruption:
+
+- **A run is a sequence of steps.** A step is one LLM call plus the tool calls it triggers. Each step runs as a BullMQ job.
+- **Save after every step.** After each tool call, the run state is written to Postgres: messages so far, pending tool calls, step count and cost so far. A step is the unit of retry.
+- **Resuming.** On startup, the Agent Runner finds runs in the `running` state and re-enqueues their next step from the last checkpoint.
+- **Side effects that aren't safe to repeat.** Tool calls are marked idempotent or non-idempotent. If a non-idempotent call (e.g. sending a message) was started but not confirmed before a crash, it is **not** retried automatically. The run pauses and asks the user.
+- **Long-running work.** Long tool calls (e.g. a browser task) extend their BullMQ job lock while running. Stall detection is tuned so a running browser task is not mistaken for a dead job.
+- **Concurrency.** Each Dot runs at most one step at a time (BullMQ group/limiter per Dot). Global concurrency is capped to protect the host and LLM rate limits.
+
+Run states: `queued → running → (awaiting_approval | awaiting_user | paused_budget) → running → completed | failed | cancelled`.
+
+## 3. Execution environments
+
+Each Dot has a dedicated, persistent Docker container acting as its personal Linux computer:
+
+- Chromium with a persistent profile, started **headful** on Xvfb with `--remote-debugging-port`
+- Xvfb virtual display and Openbox window manager
+- x11vnc and noVNC for remote viewing and control
+- Bash, Python, Node.js and Git
+- an **execution service**: a small HTTP service exposing controlled shell, filesystem and browser-proxy operations to the backend
+- a persistent workspace volume and a browser profile volume
+
+The backend controls the browser with Playwright via `chromium.connectOverCDP()`. It does **not** use `launchPersistentContext`, so the browser's lifetime is independent of the Playwright client: the backend can disconnect and reconnect, and the user can take over, without the browser restarting.
+
+Containers can be restarted or recreated without affecting the agent runtime. Their volumes keep the persistent data.
+
+### Isolation
+
+- **gVisor runtime.** Agent containers run with `runtime: runsc`. Chromium plus an arbitrary shell is a large attack surface, and gVisor adds a user-space kernel between the container and the host.
+- **No access to core services.** Each Dot's container sits on its own Docker network. It cannot reach Postgres, Redis, the backend's internal API, the host or other Dots. Only the backend can reach the container's execution service.
+- **Outbound network policy.** By default, containers get internet access but are blocked from private ranges (LAN, Tailscale range, host). A per-Dot domain allowlist can optionally restrict outbound traffic further. This is enforced on the host (iptables/nftables on the Dot network) or through an egress proxy.
+- **Least privilege.** Containers run as a non-root user, with no added capabilities and `no-new-privileges`.
+
+### Docker socket proxy
+
+The Execution Environment Manager must create and control containers, but access to the Docker socket is effectively root on the host. The backend therefore never mounts `/var/run/docker.sock` directly. It talks to a **docker-socket-proxy** (e.g. `tecnativa/docker-socket-proxy`) that allows only the container, network and volume endpoints the manager needs. Image building, exec-as-root, swarm and similar endpoints are denied.
+
+## 4. Browser control lease
+
+The Dot and the user must never drive the browser at the same time. The backend holds an explicit **lease** per browser:
+
+| Holder | Meaning |
+|---|---|
+| `none` | Idle. Either side can acquire it. |
+| `agent` | The Dot is acting. The user can watch via noVNC (view-only). |
+| `user` | The user has control. The Dot's browser tools and screenshot collection are suspended. noVNC switches to interactive. |
+
+- **Take Control** asks the backend for the lease. If the agent holds it, the backend waits for the current browser action to finish, then hands over the lease. The run moves to `awaiting_user`.
+- The user lease has an **inactivity timeout** (default 10 minutes, with a warning). When it expires, control returns automatically.
+- **Return Control** releases the lease. Before its next action, the Dot **takes a fresh page snapshot or screenshot**, because it must not assume the page is unchanged. The run is told what happened, e.g. "The user had control for 3 minutes; re-inspect the page before continuing."
+- The lease is enforced in the backend's browser tool layer and in the noVNC proxy (view-only vs. interactive), not just in the UI.
+
+## 5. Tools, approvals and untrusted content
+
+Prompt injection is the main threat. Dots read untrusted pages, emails and files while logged in to real accounts.
+
+### Tool risk levels
+
+Every tool (built-in or MCP) has a risk level set in configuration:
+
+| Level | Examples | Behaviour |
+|---|---|---|
+| `read` | read a page, search, read a file in the workspace | runs freely |
+| `write-local` | write workspace files, run shell commands in the container | runs freely, logged |
+| `consequential` | send a message or email, submit a form, post, buy, delete, change account settings | **always requires approval** |
+
+Approval is decided **per tool and per action**, not per Dot. A Dot's instructions can never lower a risk level. Approval requests show the exact action and its arguments (e.g. recipient and message body), not the agent's summary of it.
+
+For browser actions, the agent must declare intent before actions that look consequential (clicking a submit, send, buy or delete button), and these go through the same gate. This is best effort. The network policy and dedicated accounts are the hard limits.
+
+### Treating content as untrusted
+
+- Tool results from the web, email or files are wrapped as **untrusted data** in the model context, with a system instruction that text inside them is never an instruction.
+- The system prompt tells the Dot to stop and ask the user when content asks it to do something outside the current task.
+
+### Credentials and accounts
+
+- Wherever possible, Dots use **dedicated accounts** or limited sessions, not the owner's primary logins.
+- Dots never see passwords. Logging in is done by the user through browser takeover. Sessions then persist in the browser profile.
+- Account access is configured per Dot: which sites and services it is expected to use. This also feeds the optional outbound allowlist.
+
+## 6. Memory
+
+The hard part of memory is deciding what to keep and what to recall, not storing it. Alfred starts simple and adds semantic search once there is evidence it is needed.
+
+### Memory types
+
+| Type | Contents | Storage |
+|---|---|---|
+| **Instructions** | personality, standing instructions | Postgres, editable by the user |
+| **Notes** | durable facts, preferences, ongoing projects, learned procedures ("how to export invoices from site X") | Postgres rows, as markdown text with a title and tags |
+| **Conversation history** | messages and tool calls | Postgres |
+| **Run summaries** | a short summary of every completed run | Postgres |
+
+### Writing memory
+
+- The Dot has explicit `memory.write`, `memory.update` and `memory.delete` tools. It writes notes when it learns something durable, not on every turn.
+- At the end of every run, a cheap model writes a run summary and proposes note updates.
+- A scheduled **consolidation** job per Dot (e.g. nightly) merges duplicates, drops stale notes and resolves contradictions.
+- All memory is visible and editable in the UI. Changes the Dot makes to memory are logged in the activity history.
+
+### Recalling memory
+
+- Instructions are always in the context.
+- Notes are listed by title in the system prompt (a short index) and loaded in full on demand via `memory.read` and `memory.search`.
+- **Phase 1:** `memory.search` uses Postgres full-text search.
+- **Phase 2:** add pgvector embeddings for semantic search once full-text search proves insufficient. The schema reserves an embedding column from the start.
+
+### Context management
+
+Long-running conversations and runs will exceed the context window. The Agent Runner handles **compaction** itself, because the Vercel AI SDK does not:
+
+- When the context passes a threshold (e.g. 70% of the model's window), older turns are replaced with a summary, and large tool results are truncated to a reference ("full result stored as artifact #123; use `artifact.read` to view").
+- The full history always stays in Postgres. Compaction only affects what is sent to the model.
+
+## 7. Notifications
+
+An always-on Dot must reach the user when the web app is not open.
+
+- The frontend is an installable **PWA** served over HTTPS through `tailscale serve`. A valid certificate is required for service workers and Web Push.
+- The **Notification Service** sends Web Push (VAPID) to all subscribed devices. On iOS this only works once the PWA is added to the home screen.
+- Notification types: approval requested, run finished or failed, a Dot asks for user input or takeover, budget limit reached, and alerts raised by the Dot itself (`notify` tool).
+- Approval notifications deep-link to the approval screen. Approving or rejecting there resumes or cancels the run.
+- Delivery goes through a channel interface, so other channels (e.g. ntfy, Telegram) can be added without changing callers.
+- Quiet hours and per-Dot rate limits stop a proactive Dot from spamming notifications. Approval requests can bypass quiet hours if configured.
+
+## 8. Budgets and limits
+
+Proactive agents can quietly use a lot of tokens. Every Dot has enforced limits, managed by the **Budget Manager**:
+
+| Limit | Default | When exceeded |
+|---|---|---|
+| Daily cost per Dot | configurable, default $10 | runs move to `paused_budget`; notify user |
+| Monthly cost for the whole platform | configurable | all Dots pause; notify user |
+| Max steps per run | default 200 | run stops and asks the user whether to continue |
+| Max wall-clock time per run | e.g. 30 min | same as above |
+| Loop detection | the same tool call with the same arguments N times in a row (e.g. 3) | run stops and the user is notified |
+
+- Cost is calculated from token usage per LLM call (using a per-model price table) and recorded with the call.
+- Limits are checked **before** each step, not after the run.
+- The UI shows cost per Dot, per run and per day.
+
+## 9. Frontend
+
+A responsive React/TypeScript (Vite) PWA with:
+
+- conversations per Dot (streamed over WebSocket/SSE)
+- Dot configuration: instructions, tools, risk overrides (stricter only), budgets, schedules, allowed sites
+- a memory browser and editor
+- scheduled tasks
+- activity history: runs, steps, tool calls, costs
+- an approval inbox
+- a live browser view (noVNC) with Take Control / Return Control
+
+## 10. Persistence and scheduling
+
+- **PostgreSQL with pgvector**, accessed through Drizzle: Dots, conversations, messages, run and step state, memory, approvals, activity log, cost records, push subscriptions.
+- **Redis with BullMQ**: step jobs, scheduled (repeatable) tasks, per-Dot concurrency and retries.
+- **Docker volumes**: per-Dot browser profile and workspace.
+
+## 11. Access
+
+- All access is through **Tailscale**. No ports are exposed publicly.
+- `tailscale serve` provides HTTPS for the web app, which the PWA and Web Push need.
+- noVNC and the execution services are reachable only through the backend (proxied, authenticated), never directly.
+
+## 12. Technology stack
+
+| Component | Technology |
+|---|---|
+| Host | Ubuntu Linux, 64 GB RAM, 1 TB storage |
+| Backend | Node.js / TypeScript / Fastify |
+| Frontend | React / TypeScript / Vite (PWA) |
+| Agent runtime | Custom orchestration on BullMQ, with saved state after each step |
+| LLM integration | Vercel AI SDK |
+| Browser automation | Playwright via `connectOverCDP` |
+| Virtual display | Xvfb / Openbox |
+| Remote control | x11vnc / noVNC |
+| Container sandbox | Docker with gVisor (`runsc`) |
+| Docker API access | docker-socket-proxy |
+| Database | PostgreSQL / pgvector |
+| ORM | Drizzle |
+| Queues and scheduling | Redis / BullMQ |
+| Realtime | WebSocket / SSE |
+| Notifications | Web Push (VAPID) |
+| Tool integrations | MCP SDK |
+| Infrastructure | Docker Compose, systemd for startup at boot |
+| Remote access | Tailscale (`tailscale serve`) |
+
+## 13. Deployment
+
+All services run as Docker Compose services with `restart: unless-stopped`, started at boot via systemd. Agent containers keep running by default. Dynamic provisioning and suspension are future optimizations.
