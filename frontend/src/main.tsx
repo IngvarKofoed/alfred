@@ -8,3 +8,9 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 );
+
+// Service worker: makes the app installable (PWA); Web Push will live here later.
+// Browsers only allow it on HTTPS or localhost.
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('Service worker registration failed', err));
+}

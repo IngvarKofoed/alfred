@@ -17,6 +17,9 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* Installed app (standalone): keep content clear of the notch and status bar. body is
+   border-box, so #root's 100% is the height left below the inset. */
+body { padding-top: env(safe-area-inset-top); }
 a { color: var(--accent); text-decoration: none; }
 h1, h2 { margin: 0; font-weight: 600; }
 h1 { font-size: 1.2rem; }

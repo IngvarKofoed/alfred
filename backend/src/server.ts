@@ -240,4 +240,5 @@ function errorText(error: unknown): string {
 }
 
 const port = Number(process.env.PORT ?? 3000);
-await app.listen({ port, host: '0.0.0.0' });
+// Docker needs 0.0.0.0; the dev script sets HOST=127.0.0.1 so only Vite can reach it.
+await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });

@@ -1,10 +1,29 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-export default defineConfig({
+/**
+ * Dev server binding. With data/certs/dev.json (written by `npm run dev:cert`), Vite serves
+ * HTTPS on the Tailscale IP only, with the machine's tailnet certificate. Without it, Vite
+ * stays on localhost over plain HTTP.
+ */
+function devServer() {
+  const file = resolve(import.meta.dirname, '../data/certs/dev.json');
+  if (!existsSync(file)) return { host: '127.0.0.1' };
+  const dev = JSON.parse(readFileSync(file, 'utf8')) as { host: string; ip: string; cert: string; key: string };
+  return {
+    host: dev.ip,
+    allowedHosts: [dev.host],
+    https: { cert: readFileSync(dev.cert), key: readFileSync(dev.key) },
+  };
+}
+
+export default defineConfig(({ command }) => ({
   plugins: [react()],
   server: {
-    host: true,
-    proxy: { '/api': 'http://localhost:3000' },
+    ...(command === 'serve' ? devServer() : {}),
+    strictPort: true,
+    proxy: { '/api': 'http://127.0.0.1:3000' },
   },
-});
+}));
