@@ -5,6 +5,8 @@
  * reports search and page reading (docs/specs/2026-12-22-web-access.md).
  */
 import type { TextStreamPart, ToolSet } from 'ai';
+import type { ApprovalStatus } from './db/schema.js';
+import { summarize } from './risk.js';
 
 export type MemoryActivityAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
 
@@ -34,15 +36,31 @@ export type Activity = {
 
 export type Source = { url: string; title?: string };
 
+/** A tool call waiting for, or decided by, the user (docs/specs/2026-12-22-tool-risk-and-approvals.md). */
+export type ApprovalPartData = {
+  approvalId: string;
+  toolName: string;
+  input: unknown;
+  summary: string;
+  status: ApprovalStatus;
+  reason?: string | null;
+};
+
+export type ActivityPart = { type: 'data-activity'; id: string; data: Activity };
+export type ApprovalPart = { type: 'data-approval'; id: string; data: ApprovalPartData };
+/** Parts streamed to the chat as they change. */
+export type LivePart = ActivityPart | ApprovalPart;
+
 /** Stored in `messages.parts`; each is a valid AI SDK UI message part. */
 export type StoredPart =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
-  | { type: 'data-activity'; id: string; data: Activity }
+  | ActivityPart
+  | ApprovalPart
   | { type: 'data-sources'; id: 'sources'; data: { sources: Source[] } };
 
 /** The UI message data parts the backend streams (see `ChatMessage` in the frontend). */
-export type ChatDataTypes = { activity: Activity; sources: { sources: Source[] } };
+export type ChatDataTypes = { activity: Activity; approval: ApprovalPartData; sources: { sources: Source[] } };
 
 /**
  * Which tool calls are searches or page reads, per provider:
@@ -130,12 +148,31 @@ export class AnswerCollector {
   private readonly citedSources: Source[] = [];
   private readonly emittedSources: Source[] = [];
   private readonly readSources: Source[] = [];
+  /** Sources of the part of the answer before a pause. */
+  private readonly earlierSources: Source[] = [];
 
-  /** @param provider decides which source list counts: Anthropic's citations, or the sources others emit. */
+  /**
+   * @param provider decides which source list counts: Anthropic's citations, or the sources others emit.
+   * @param initial the stored parts of the answer so far, when it continues after a pause: new parts
+   *   are added after them, and activity rows of calls that waited for approval are updated in place.
+   */
   constructor(
     private readonly provider: string,
-    private readonly emit: (part: { type: 'data-activity'; id: string; data: Activity }) => void,
-  ) {}
+    private readonly emit: (part: LivePart) => void,
+    initial: StoredPart[] = [],
+  ) {
+    for (const p of initial) {
+      if (p.type === 'data-sources') {
+        this.earlierSources.push(...p.data.sources);
+      } else if (p.type === 'data-activity') {
+        const copy = { ...p, data: { ...p.data } };
+        this.activities.set(p.id, copy);
+        this.parts.push(copy);
+      } else {
+        this.parts.push(p.type === 'data-approval' ? { ...p, data: { ...p.data } } : { ...p });
+      }
+    }
+  }
 
   add(part: TextStreamPart<ToolSet>): void {
     switch (part.type) {
@@ -189,6 +226,29 @@ export class AnswerCollector {
         if (kind === 'read' && !error && next.url) this.readSources.push({ url: next.url, title: asObject(part.output).title as string | undefined });
         return;
       }
+      case 'tool-approval-request': {
+        // Automatic decisions (e.g. a gated call in the memory flush, denied) aren't shown.
+        if (part.isAutomatic) return;
+        const p: ApprovalPart = {
+          type: 'data-approval',
+          id: part.approvalId,
+          data: {
+            approvalId: part.approvalId,
+            toolName: part.toolCall.toolName,
+            input: part.toolCall.input,
+            summary: summarize(part.toolCall.toolName, part.toolCall.input),
+            status: 'pending',
+          },
+        };
+        this.parts.push(p);
+        this.emit(p);
+        return;
+      }
+      case 'tool-output-denied': {
+        const prev = this.activities.get(part.toolCallId);
+        if (prev) this.upsert(part.toolCallId, { ...prev.data, state: 'error', error: 'Not approved' });
+        return;
+      }
       case 'tool-error': {
         const kind = classify(part.toolName);
         if (!kind) return;
@@ -235,12 +295,17 @@ export class AnswerCollector {
     const used = this.provider === 'anthropic' ? this.citedSources : this.emittedSources;
     const seen = new Set<string>();
     const out: Source[] = [];
-    for (const s of [...used, ...this.readSources]) {
+    for (const s of [...this.earlierSources, ...used, ...this.readSources]) {
       if (seen.has(s.url)) continue;
       seen.add(s.url);
       out.push(s.title ? { url: s.url, title: s.title } : { url: s.url });
     }
     return out;
+  }
+
+  /** The approval parts of the answer (they are updated in place as their status changes). */
+  get approvalParts(): ApprovalPart[] {
+    return this.parts.filter((p): p is ApprovalPart => p.type === 'data-approval');
   }
 
   /** Display parts in order, ending with the sources part when there are any. */

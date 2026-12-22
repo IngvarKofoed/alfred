@@ -54,6 +54,15 @@ Specified in [specs/2026-12-22-memory-and-compaction.md](specs/2026-12-22-memory
 - `search_history` (chat only) finds anything said in the conversation with Postgres full-text search, including compacted parts.
 - Before an answer whose prompt would pass 70% of the model's `contextWindow` (from `config/models.json`, default 128,000) or 100,000 tokens, whichever is lower, Alfred runs a silent memory flush and then summarizes older turns with the agent's own model, keeping the most recent turns word for word. "Summarize now" does it on request.
 
+### Tool risk levels and approvals
+
+Specified in [specs/2026-12-22-tool-risk-and-approvals.md](specs/2026-12-22-tool-risk-and-approvals.md).
+
+- Every tool call has a risk level, `read`, `write-local` or `consequential`, declared per tool (per action where a tool does several things). Per agent, a level can only be raised. An unknown tool counts as `consequential`. Provider-run tools (web search, `urlContext`) are always `read` and can't be gated.
+- A `consequential` call never runs without the user's approval. The answer or task run pauses durably in Postgres, a push says "Approval needed", and the user approves or rejects (with a reason) in the chat or an Approvals inbox. The same answer then continues.
+- A new chat message cancels a paused chat answer. Pending approvals expire after 24 hours. A restart keeps pending approvals; an answer that was continuing is closed, never replayed.
+- No current tool is `consequential` by default.
+
 ### Web app
 
 Three screens, responsive for desktop and mobile:
@@ -84,7 +93,7 @@ Three screens, responsive for desktop and mobile:
 
 ## Out of scope
 
-Execution containers, the browser and takeover, MCP, Redis/BullMQ, durable runs, embeddings and semantic memory search, approvals, platform-wide or monthly budgets, quiet hours, authentication.
+Execution containers, the browser and takeover, MCP, Redis/BullMQ, durable runs (beyond the approval pause), embeddings and semantic memory search, platform-wide or monthly budgets, quiet hours, authentication.
 
 ## Likely next step
 

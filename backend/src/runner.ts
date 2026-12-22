@@ -4,10 +4,11 @@
  * turns the stream into display parts, text, sources, usage and cost.
  */
 import { type LanguageModel, type LanguageModelMiddleware, type ModelMessage, stepCountIs, streamText, type ToolSet, wrapLanguageModel } from 'ai';
-import { AnswerCollector, classify, type Activity, type Source, type StoredPart } from './activity.js';
+import { AnswerCollector, classify, type LivePart, type Source, type StoredPart } from './activity.js';
 import { costOf } from './cost.js';
 import type { Agent } from './db/schema.js';
 import { type Level, resolveModel } from './llm.js';
+import { effectiveRisk } from './risk.js';
 import { sentStamp } from './time.js';
 
 /** Steps one answer may take (model calls, each possibly with tool calls). */
@@ -33,15 +34,32 @@ export function mergeTools(...sets: (ToolSet | undefined)[]): ToolSet | undefine
   return Object.keys(merged).length ? merged : undefined;
 }
 
+/** The full system prompt: the preamble, the agent's instructions, then the extra prompt. */
+export function systemPrompt(agent: Pick<Agent, 'webAccess' | 'instructions'>, extra?: string): string {
+  return [preamble(agent.webAccess), agent.instructions.trim(), extra?.trim()].filter(Boolean).join('\n\n');
+}
+
 export type RunAnswerOptions = {
-  agent: Pick<Agent, 'provider' | 'model' | 'level' | 'webAccess' | 'instructions'>;
+  agent: Pick<Agent, 'provider' | 'model' | 'level' | 'webAccess' | 'instructions' | 'toolRisk'>;
   /** Extra prompt after the preamble and the agent's instructions. */
   system?: string;
+  /** The whole system prompt, instead of building it (a paused answer continues with its own). */
+  fullSystem?: string;
   messages: ModelMessage[];
   tools?: ToolSet;
   signal: AbortSignal;
-  /** Activity rows as they change (chat streams them to the browser). */
-  onPart?: (part: { type: 'data-activity'; id: string; data: Activity }) => void;
+  /**
+   * What a consequential call does (docs/specs/2026-12-22-tool-risk-and-approvals.md): `ask` ends
+   * the answer paused with an approval request; `deny` (the memory flush) denies it, and it
+   * doesn't run.
+   */
+  approval?: 'ask' | 'deny';
+  /** Steps the answer already took before a pause; the step cap counts them. */
+  priorSteps?: number;
+  /** Stored parts of the answer before a pause; the outcome's parts and text continue them. */
+  initialParts?: StoredPart[];
+  /** Activity rows and approval requests as they change (chat streams them to the browser). */
+  onPart?: (part: LivePart) => void;
   log?: (err: unknown, msg: string) => void;
   /**
    * Set to true once this answer has received web content (a page, search results or sources),
@@ -49,6 +67,8 @@ export type RunAnswerOptions = {
    */
   untrusted?: { seen: boolean };
 };
+
+export type PendingApproval = { approvalId: string; toolCallId: string; toolName: string; input: unknown };
 
 export type AnswerOutcome = {
   /** Model-facing text of the whole answer. */
@@ -65,12 +85,23 @@ export type AnswerOutcome = {
   /** Input tokens of the last step: the size of the prompt the model last saw. Unset when stopped or failed. */
   contextTokens?: number;
   cost: number | null;
+  /** User approvals the answer stopped for. When there are any (and no error), the answer is paused. */
+  pending: PendingApproval[];
+  /** The answer's response messages (also on resume: what this call added); empty when unavailable. */
+  responseMessages: ModelMessage[];
 };
+
+/** Whether the outcome is a pause for approval rather than the end of the answer. */
+export function isPaused(o: Pick<AnswerOutcome, 'pending' | 'error' | 'stopped'>): boolean {
+  return o.pending.length > 0 && !o.error && !o.stopped;
+}
 
 export type RunningAnswer = {
   /** The streamText result, e.g. to pipe its UI message stream to the browser. */
   result: ReturnType<typeof streamText>;
   produced: { provider: string; model: string; level: Level };
+  /** The system prompt the answer runs with (saved when it pauses). */
+  system: string;
   /** Settles when the answer is complete, stopped or failed; never rejects. */
   outcome: Promise<AnswerOutcome>;
 };
@@ -125,27 +156,40 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
   const { agent, tools, signal } = opts;
   const { model, reasoning, level } = resolveModel(agent.provider, agent.model, agent.level);
   const produced = { provider: agent.provider, model: agent.model, level };
+  const system = opts.fullSystem ?? systemPrompt(agent, opts.system);
+  const prior = opts.priorSteps ?? 0;
+  const mode = opts.approval ?? 'ask';
 
   const result = streamText({
     model: opts.untrusted
       ? wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]['model'], middleware: webContentGuard(opts.untrusted) })
       : (model as LanguageModel),
-    system: [preamble(agent.webAccess), agent.instructions.trim(), opts.system?.trim()].filter(Boolean).join('\n\n'),
+    system,
     messages: opts.messages,
     reasoning,
     abortSignal: signal,
     tools,
-    stopWhen: stepCountIs(MAX_STEPS),
+    // Decided in code at call time from the registry and the agent's overrides, never by the model.
+    // Provider-executed tools can't be gated. On resume the SDK asks again for each approved
+    // call; anything but 'denied' lets it run.
+    toolApproval: ({ toolCall }) => {
+      if (toolCall.providerExecuted) return undefined;
+      if (effectiveRisk(agent, toolCall.toolName, toolCall.input) !== 'consequential') return undefined;
+      return mode === 'deny' ? { type: 'denied', reason: 'This action needs the user\'s approval, which can\'t be asked for here.' } : 'user-approval';
+    },
+    // The cap counts the steps taken before a pause, so it applies to the whole answer.
+    stopWhen: stepCountIs(Math.max(1, MAX_STEPS - prior)),
     // The last allowed step may not use tools, so the answer always ends with text.
     prepareStep: ({ stepNumber }) =>
-      tools && stepNumber >= MAX_STEPS - 1 ? { toolChoice: 'none' as const, activeTools: [] } : undefined,
+      tools && stepNumber + prior >= MAX_STEPS - 1 ? { toolChoice: 'none' as const, activeTools: [] } : undefined,
   }) as unknown as ReturnType<typeof streamText>;
 
   // Finish generating (and saving) even if nobody reads the UI stream, e.g. the browser left.
   void Promise.resolve(result.consumeStream()).catch(() => {});
 
   const outcome = (async (): Promise<AnswerOutcome> => {
-    const collector = new AnswerCollector(agent.provider, (part) => opts.onPart?.(part));
+    const collector = new AnswerCollector(agent.provider, (part) => opts.onPart?.(part), opts.initialParts);
+    const pending: PendingApproval[] = [];
     let error: string | null = null;
     let stopped = false;
     let steps = 0;
@@ -158,6 +202,9 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
     try {
       for await (const part of result.fullStream) {
         collector.add(part);
+        if (part.type === 'tool-approval-request' && !part.isAutomatic) {
+          pending.push({ approvalId: part.approvalId, toolCallId: part.toolCall.toolCallId, toolName: part.toolCall.toolName, input: part.toolCall.input });
+        }
         if (part.type === 'finish-step') {
           steps++;
           if (part.usage.inputTokens !== undefined) inputTokens = (inputTokens ?? 0) + part.usage.inputTokens;
@@ -175,6 +222,15 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
     }
     stopped ||= signal.aborted;
     if (stopped || error) collector.finishRunning(stopped ? 'Stopped.' : 'Failed.');
+    let responseMessages: ModelMessage[] = [];
+    if (!stopped && !error) {
+      try {
+        responseMessages = (await result.responseMessages) as ModelMessage[];
+      } catch (err) {
+        opts.log?.(err, 'reading the response messages failed');
+        if (pending.length) error = errorText(err);
+      }
+    }
     const usage = { inputTokens, outputTokens };
     return {
       text: collector.text,
@@ -187,10 +243,12 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
       ...usage,
       contextTokens: stopped || error ? undefined : firstStepInput,
       cost: inputTokens === undefined && outputTokens === undefined ? null : costOf(agent.provider, agent.model, usage),
+      pending,
+      responseMessages,
     };
   })();
 
-  return { result, produced, outcome };
+  return { result, produced, system, outcome };
 }
 
 /** The error a chat answer is saved with: the stream's error, or why there is no text. */

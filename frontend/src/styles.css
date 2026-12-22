@@ -122,6 +122,29 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .run { border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .run-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; color: var(--muted); font-size: 0.8rem; margin-bottom: 0.3rem; }
 
+/* Approvals */
+.approvals-link .count { float: right; }
+.pending-count { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+.sidebar nav a.approvals-link { margin-bottom: 0.4rem; }
+.approval { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 0.8rem 0.9rem; margin: 0.6rem 0; display: flex; flex-direction: column; gap: 0.5rem; overflow-wrap: anywhere; }
+.tasks > .approval { margin: 0; }
+.approval-origin { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; color: var(--muted); font-size: 0.85rem; }
+.approval-origin strong { color: var(--text); }
+.approval-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; font-weight: 600; }
+.approval pre { margin: 0; max-height: 20rem; overflow: auto; white-space: pre-wrap; background: var(--bg); border-radius: 8px; padding: 0.6rem; font: 0.85rem/1.5 ui-monospace, 'SF Mono', Menlo, monospace; }
+.approval-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.approval-actions input { flex: 1; min-width: 12rem; width: auto; }
+.approval-outcome { color: var(--muted); font-size: 0.85rem; }
+.approval p { margin: 0; }
+
+.tool-permissions { border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.8rem 0.8rem; margin: 0; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
+.tool-permissions legend { color: var(--muted); font-size: 0.85rem; padding: 0 0.3rem; }
+.tool { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.tool > div { min-width: 0; overflow-wrap: anywhere; }
+.tool small { display: block; color: var(--muted); font-size: 0.85rem; }
+.tool select { width: auto; flex-shrink: 0; }
+.settings > * { flex-shrink: 0; }
+
 .compaction { color: var(--muted); font-size: 0.85rem; }
 .compaction summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; list-style: none; }
 .compaction summary::-webkit-details-marker { display: none; }

@@ -2,6 +2,9 @@ import { sql } from 'drizzle-orm';
 import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { Source, StoredPart } from '../activity.js';
 
+export type RiskLevel = 'read' | 'write-local' | 'consequential';
+export type MessageStatus = 'done' | 'awaiting_approval' | 'resuming';
+
 export const agents = pgTable('agents', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
@@ -14,6 +17,11 @@ export const agents = pgTable('agents', {
   webAccess: boolean('web_access').notNull().default(true),
   /** Daily cap on task-run cost in USD; chat isn't counted (docs/specs/2026-12-22-scheduled-tasks.md). */
   dailyBudgetUsd: numeric('daily_budget_usd', { precision: 10, scale: 2, mode: 'number' }).notNull().default(10),
+  /**
+   * Per-tool risk levels raised above the tool's default, e.g. `{ create_task: 'consequential' }`.
+   * Stricter only (docs/specs/2026-12-22-tool-risk-and-approvals.md).
+   */
+  toolRisk: jsonb('tool_risk').$type<Record<string, RiskLevel>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -54,6 +62,11 @@ export const messages = pgTable(
      * (docs/specs/2026-12-22-memory-and-compaction.md).
      */
     contextTokens: integer('context_tokens'),
+    /**
+     * `awaiting_approval` while the answer is paused on a tool approval, `resuming` from the last
+     * decision until it has continued (docs/specs/2026-12-22-tool-risk-and-approvals.md).
+     */
+    status: text('status', { enum: ['done', 'awaiting_approval', 'resuming'] }).notNull().default('done'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -66,7 +79,7 @@ export const messages = pgTable(
 
 export type Schedule = { type: 'cron'; expr: string } | { type: 'once'; at: string };
 export type TaskStatus = 'active' | 'paused' | 'done' | 'failed' | 'cancelled';
-export type RunStatus = 'running' | 'done' | 'failed' | 'stopped' | 'skipped_budget';
+export type RunStatus = 'running' | 'awaiting_approval' | 'done' | 'failed' | 'stopped' | 'skipped_budget';
 
 /** Scheduled tasks an agent gave itself (docs/specs/2026-12-22-scheduled-tasks.md). */
 export const tasks = pgTable(
@@ -106,7 +119,7 @@ export const taskRuns = pgTable(
       .references(() => agents.id, { onDelete: 'cascade' }),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
-    status: text('status', { enum: ['running', 'done', 'failed', 'stopped', 'skipped_budget'] }).notNull(),
+    status: text('status', { enum: ['running', 'awaiting_approval', 'done', 'failed', 'stopped', 'skipped_budget'] }).notNull(),
     content: text('content').notNull().default(''),
     /** Same display parts as messages.parts. Never tool outputs. */
     parts: jsonb('parts').$type<StoredPart[]>(),
@@ -203,7 +216,90 @@ export const compactions = pgTable(
   (t) => [index('compactions_agent_created_idx').on(t.agentId, t.createdAt)],
 );
 
+/** What a paused answer runs with when it continues: the agent's settings at the time it paused. */
+export type PausedSnapshot = {
+  system: string;
+  provider: string;
+  model: string;
+  level: string;
+  webAccess: boolean;
+  /** The answer had received web content before it paused (the memory tool refuses writes after that). */
+  untrustedSeen: boolean;
+  /** Task runs: what the scheduler needs when the run ends. */
+  scheduled?: boolean;
+  scheduleBefore?: Schedule;
+  scheduleChanged?: boolean;
+};
+
+/**
+ * One answer (chat) or task run paused on tool approvals, with everything needed to continue it
+ * (docs/specs/2026-12-22-tool-risk-and-approvals.md). Deleted when the answer ends.
+ */
+export const pausedAnswers = pgTable(
+  'paused_answers',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['chat', 'task'] }).notNull(),
+    messageId: text('message_id'),
+    taskId: uuid('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+    taskRunId: uuid('task_run_id').references(() => taskRuns.id, { onDelete: 'cascade' }),
+    /** The full model prompt (without the system prompt) plus the answer's response messages so far. */
+    messages: jsonb('messages').$type<unknown[]>().notNull(),
+    /** Display parts so far. */
+    parts: jsonb('parts').$type<StoredPart[]>().notNull(),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    /** Input tokens of the answer's first step (chat compaction estimate). */
+    contextTokens: integer('context_tokens'),
+    cost: numeric('cost', { precision: 12, scale: 6, mode: 'number' }),
+    steps: integer('steps').notNull().default(0),
+    snapshot: jsonb('snapshot').$type<PausedSnapshot>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('paused_answers_agent_idx').on(t.agentId)],
+);
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled' | 'executing' | 'done' | 'failed';
+
+/** One gated tool call waiting for, or decided by, the user. Kept after its answer ends. */
+export const approvals = pgTable(
+  'approvals',
+  {
+    /** The AI SDK's approvalId. */
+    id: text('id').primaryKey(),
+    toolCallId: text('tool_call_id').notNull(),
+    pausedAnswerId: uuid('paused_answer_id').references(() => pausedAnswers.id, { onDelete: 'set null' }),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['chat', 'task'] }).notNull(),
+    /** Where it came from: the chat answer, or the task and its run. */
+    messageId: text('message_id'),
+    taskId: uuid('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+    taskRunId: uuid('task_run_id'),
+    toolName: text('tool_name').notNull(),
+    input: jsonb('input'),
+    summary: text('summary').notNull(),
+    status: text('status', { enum: ['pending', 'approved', 'rejected', 'expired', 'cancelled', 'executing', 'done', 'failed'] })
+      .notNull()
+      .default('pending'),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('approvals_status_created_idx').on(t.status, t.createdAt),
+    index('approvals_paused_idx').on(t.pausedAnswerId),
+    index('approvals_tool_call_idx').on(t.toolCallId),
+  ],
+);
+
 export type Agent = typeof agents.$inferSelect;
+export type PausedAnswer = typeof pausedAnswers.$inferSelect;
+export type Approval = typeof approvals.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type Task = typeof tasks.$inferSelect;
 export type TaskRun = typeof taskRuns.$inferSelect;

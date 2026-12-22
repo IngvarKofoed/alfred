@@ -1,0 +1,375 @@
+/**
+ * One chat answer: compaction when needed, the answer itself, and saving it; plus continuing a
+ * chat answer that paused for approval (docs/specs/2026-12-22-tool-risk-and-approvals.md).
+ * The agent's one-answer lock lives here, so a continuing answer holds it like a new one.
+ */
+import type { ModelMessage, UIMessage, UIMessageChunk } from 'ai';
+import { and, eq } from 'drizzle-orm';
+import type { Activity, ChatDataTypes, StoredPart } from './activity.js';
+import {
+  addCost,
+  addTokens,
+  cancelLeftovers,
+  continueAnswer,
+  failChatPaused,
+  refreshApprovalParts,
+  savePause,
+  setResumer,
+} from './approvals.js';
+import { activeHistory, chooseCutoff, compact, type CompactResult, latestCompaction, needsCompaction, taskTitles } from './compaction.js';
+import { db } from './db/client.js';
+import { type Agent, agents, messages, type PausedAnswer, pausedAnswers } from './db/schema.js';
+import { toModelMessages } from './history.js';
+import { historyTools } from './historySearch.js';
+import { contextWindowFor, taskSupport } from './llm.js';
+import { memoryPrompt, memoryTool, WEB_WRITE_BLOCK } from './memory.js';
+import { answerError, errorText, isPaused, mergeTools, runAnswer } from './runner.js';
+import { chatTaskTools, openTasks, tasksPrompt } from './taskTools.js';
+import { canMixTools, toolsFor } from './tools.js';
+
+export type ChatUIMessage = UIMessage<Record<string, unknown>, ChatDataTypes>;
+type Log = (err: unknown, msg: string) => void;
+
+/** Generations in progress, by agent id. One at a time per agent keeps the history in order. */
+export const running = new Map<string, AbortController>();
+
+const deps: { stopRun: (taskId: string) => void; log: Log } = {
+  stopRun: () => {},
+  log: (err, msg) => console.error(msg, err),
+};
+
+/** Wires the chat to the scheduler (stopping task runs) and the server's log. */
+export function configureChat(d: Partial<typeof deps>): void {
+  Object.assign(deps, d);
+}
+
+/** Whether the agent's model gets the memory and search_history tools (not when it can't mix tools). */
+export function hasMemoryTools(agent: Pick<Agent, 'provider' | 'model'>): boolean {
+  return canMixTools(agent.provider, agent.model);
+}
+
+/** The chat system prompt after the preamble and instructions: memory, then tasks. */
+export async function chatSystem(agent: Agent): Promise<string> {
+  return [
+    await memoryPrompt(agent.id, hasMemoryTools(agent) ? 'write' : 'none'),
+    tasksPrompt(await openTasks(agent.id), taskSupport(agent.provider, agent.model)),
+  ].join('\n\n');
+}
+
+/** The tools of one chat answer. */
+export function chatTools(
+  agent: Pick<Agent, 'id' | 'provider' | 'model' | 'webAccess'>,
+  messageId: string,
+  untrusted: { seen: boolean },
+) {
+  const support = taskSupport(agent.provider, agent.model);
+  return mergeTools(
+    toolsFor(agent),
+    support.ok ? chatTaskTools(agent, { stopRun: (id) => deps.stopRun(id) }) : undefined,
+    hasMemoryTools(agent)
+      ? memoryTool(agent.id, {
+          source: 'chat',
+          messageId,
+          writeBlock: () => (untrusted.seen ? WEB_WRITE_BLOCK : undefined),
+        })
+      : undefined,
+    hasMemoryTools(agent) ? historyTools(agent.id) : undefined,
+  );
+}
+
+export type ChatWriter = { write: (chunk: UIMessageChunk<Record<string, unknown>, ChatDataTypes>) => void };
+
+/**
+ * Generates and saves one answer to the user message already stored. Streams to `writer`. A
+ * paused answer is saved (with its approval parts, status `awaiting_approval`) before this returns.
+ */
+export async function chatAnswer(
+  agent: Agent,
+  opts: { userMessageId: string; assistantId: string; controller: AbortController; writer: ChatWriter; log: Log; produced: { provider: string; model: string; level: string } },
+): Promise<void> {
+  const { assistantId, controller, writer, log, produced } = opts;
+  const save = async (values: Partial<typeof messages.$inferInsert>) => {
+    try {
+      await db.insert(messages).values({ id: assistantId, agentId: agent.id, role: 'assistant', content: '', ...produced, ...values });
+    } catch (err) {
+      log(err, 'saving the answer failed');
+    }
+  };
+
+  writer.write({ type: 'start', messageId: assistantId, messageMetadata: produced });
+  const prefix: StoredPart[] = [];
+
+  let latest = await latestCompaction(agent.id);
+  let history = await activeHistory(agent.id, latest);
+  const titles = await taskTitles(agent.id);
+  let system = await chatSystem(agent);
+
+  // What a compaction that wrote no row spent; it goes on the answer, so it still counts as chat cost.
+  let compactCost: number | null = null;
+
+  // Only when something would be summarized: a big system prompt alone isn't fixed by compacting.
+  const contextWindow = contextWindowFor(agent.provider, agent.model);
+  if (
+    needsCompaction(agent, history, latest, titles, system.length + agent.instructions.length) &&
+    chooseCutoff(history, contextWindow, 'auto', titles)
+  ) {
+    const part: { type: 'data-activity'; id: string; data: Activity } = {
+      type: 'data-activity',
+      id: `compact-${assistantId}`,
+      data: { kind: 'compact', state: 'running' },
+    };
+    prefix.push(part);
+    writer.write({ ...part });
+    let r: CompactResult;
+    try {
+      r = await compact(agent, { mode: 'auto', signal: controller.signal, pendingId: opts.userMessageId, messageId: assistantId, log });
+    } catch (err) {
+      // E.g. a database error: the answer still proceeds uncompacted.
+      log(err, 'compaction failed');
+      r = controller.signal.aborted ? { status: 'stopped', cost: null } : { status: 'error', error: errorText(err), cost: null };
+    }
+    if (r.status === 'error' || r.status === 'stopped') compactCost = r.cost;
+    if (r.status === 'done') {
+      part.data = { kind: 'compact', state: 'done', summaryId: r.compaction.id, ...(r.compaction.saved ? { saved: r.compaction.saved } : {}) };
+      latest = r.compaction;
+      history = await activeHistory(agent.id, latest);
+      system = await chatSystem(agent); // the flush may have changed memory
+    } else if (r.status === 'nothing') {
+      part.data = { kind: 'compact', state: 'error', error: 'There is too little conversation to summarize.' };
+    } else if (r.status === 'error') {
+      part.data = { kind: 'compact', state: 'error', error: r.error };
+    } else {
+      part.data = { kind: 'compact', state: 'error', error: 'Stopped.' };
+    }
+    writer.write({ ...part });
+    if (r.status === 'stopped') {
+      // Stop during compaction: no compaction row, and the answer doesn't start.
+      writer.write({ type: 'finish', messageMetadata: { ...produced, error: 'Stopped.' } });
+      await save({ parts: prefix, error: 'Stopped.', cost: compactCost });
+      return;
+    }
+  }
+
+  const modelMessages: ModelMessage[] = toModelMessages(history, titles, latest && { summary: latest.summary, throughCreatedAt: latest.throughCreatedAt });
+  const untrusted = { seen: false };
+  const tools = chatTools(agent, assistantId, untrusted);
+
+  const answer = runAnswer({
+    agent,
+    system,
+    messages: modelMessages,
+    tools,
+    signal: controller.signal,
+    untrusted,
+    onPart: (part) => writer.write({ ...part }),
+    log,
+  });
+  let streamError: string | null = null;
+  const [, o] = await Promise.all([
+    (async () => {
+      try {
+        for await (const chunk of answer.result.toUIMessageStream<ChatUIMessage>({
+          sendStart: false, // sent above, before any compaction row
+          sendReasoning: true,
+          sendSources: false, // the backend sends its own, filtered list at the end
+          sendFinish: false,
+          onError: errorText,
+        })) {
+          writer.write(chunk);
+        }
+      } catch (err) {
+        log(err, 'generation failed');
+        streamError = errorText(err);
+      }
+    })(),
+    answer.outcome,
+  ]);
+  const cost = o.cost === null && compactCost === null ? null : addCost(o.cost, compactCost);
+  const parts = [...prefix, ...o.parts];
+
+  if (isPaused(o) && !streamError) {
+    // Saved before the stream closes: the chat reloads when it ends and starts polling.
+    await save({
+      content: o.text,
+      reasoning: o.reasoning || null,
+      parts,
+      sources: o.sources.length ? o.sources : null,
+      inputTokens: o.inputTokens ?? null,
+      outputTokens: o.outputTokens ?? null,
+      cost,
+      status: 'awaiting_approval',
+    });
+    try {
+      await savePause({
+        agent,
+        kind: 'chat',
+        messageId: assistantId,
+        messages: [...modelMessages, ...o.responseMessages],
+        parts,
+        inputTokens: o.inputTokens ?? null,
+        outputTokens: o.outputTokens ?? null,
+        contextTokens: o.contextTokens ?? null,
+        cost,
+        steps: o.steps,
+        snapshot: {
+          system: answer.system,
+          provider: agent.provider,
+          model: agent.model,
+          level: answer.produced.level,
+          webAccess: agent.webAccess,
+          untrustedSeen: untrusted.seen,
+        },
+        pending: o.pending,
+        log,
+      });
+    } catch (err) {
+      log(err, 'saving the paused answer failed');
+      await db.update(messages).set({ status: 'done', error: 'Saving the approval request failed.' }).where(eq(messages.id, assistantId));
+    }
+    if (o.sources.length) writer.write({ type: 'data-sources', id: 'sources', data: { sources: o.sources } });
+    writer.write({
+      type: 'finish',
+      messageMetadata: { ...produced, inputTokens: o.inputTokens, outputTokens: o.outputTokens, status: 'awaiting_approval' },
+    });
+    return;
+  }
+
+  const error = answerError({ ...o, error: o.error ?? streamError });
+  if (o.sources.length) writer.write({ type: 'data-sources', id: 'sources', data: { sources: o.sources } });
+  writer.write({
+    type: 'finish',
+    messageMetadata: {
+      ...produced,
+      inputTokens: o.inputTokens,
+      outputTokens: o.outputTokens,
+      ...(error ? { error } : {}),
+    },
+  });
+
+  await save({
+    content: o.text,
+    reasoning: o.reasoning || null,
+    parts,
+    sources: o.sources.length ? o.sources : null,
+    inputTokens: o.inputTokens ?? null,
+    outputTokens: o.outputTokens ?? null,
+    contextTokens: error ? null : (o.contextTokens ?? null),
+    cost,
+    error,
+  });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Set on shutdown, so a resume waiting for the lock gives up. */
+export const chatShutdown = { stopping: false };
+
+/**
+ * Continues a paused chat answer once its approvals are decided. Takes the agent's one-answer
+ * lock (waiting for an answer in progress), and appends to the same message.
+ */
+export async function resumeChat(pausedIn: PausedAnswer): Promise<void> {
+  const agentId = pausedIn.agentId;
+  while (running.has(agentId)) {
+    if (chatShutdown.stopping) return;
+    await sleep(200);
+  }
+  const controller = new AbortController();
+  running.set(agentId, controller);
+  try {
+    // Cancelled (a new message), or the agent deleted, while waiting for the lock.
+    const [paused] = await db.select().from(pausedAnswers).where(eq(pausedAnswers.id, pausedIn.id));
+    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
+    if (!paused || !agent || !paused.messageId) {
+      // Never leave the message `resuming`: that would refuse every later chat message.
+      if (pausedIn.messageId) {
+        await db
+          .update(messages)
+          .set({ status: 'done' })
+          .where(and(eq(messages.id, pausedIn.messageId), eq(messages.status, 'resuming')));
+      }
+      return;
+    }
+    try {
+      await continuePaused(paused, agent, controller);
+    } catch (err) {
+      // E.g. a database error mid-way: close the answer rather than leave the chat blocked.
+      deps.log(err, 'continuing a chat answer failed');
+      await failChatPaused(paused, errorText(err)).catch((e) => deps.log(e, 'closing a chat answer failed'));
+    }
+  } finally {
+    running.delete(agentId);
+  }
+}
+
+/** The resume itself, under the lock. */
+async function continuePaused(paused: PausedAnswer, agent: Agent, controller: AbortController): Promise<void> {
+  const messageId = paused.messageId!;
+  const s = paused.snapshot;
+  const untrusted = { seen: s.untrustedSeen };
+  const tools = chatTools({ id: agent.id, provider: s.provider, model: s.model, webAccess: s.webAccess }, messageId, untrusted);
+  const log = deps.log;
+
+  let started: Awaited<ReturnType<typeof continueAnswer>>;
+  try {
+    started = await continueAnswer(paused, { agent, tools, untrusted, signal: controller.signal, log });
+  } catch (err) {
+    await failChatPaused(paused, errorText(err));
+    return;
+  }
+  // Nobody reads the UI stream of a continued answer; the open chat polls.
+  const o = await started.running.outcome;
+  const totals = {
+    inputTokens: addTokens(paused.inputTokens, o.inputTokens),
+    outputTokens: addTokens(paused.outputTokens, o.outputTokens),
+    cost: addCost(paused.cost, o.cost),
+  };
+  if (isPaused(o)) {
+    await db
+      .update(messages)
+      .set({
+        content: o.text,
+        reasoning: o.reasoning || null,
+        parts: await refreshApprovalParts(o.parts),
+        sources: o.sources.length ? o.sources : null,
+        ...totals,
+        status: 'awaiting_approval',
+      })
+      .where(eq(messages.id, messageId));
+    await savePause({
+      agent,
+      kind: 'chat',
+      messageId,
+      messages: [...started.prompt, ...o.responseMessages],
+      parts: o.parts,
+      ...totals,
+      contextTokens: paused.contextTokens,
+      steps: paused.steps + o.steps,
+      snapshot: { ...s, untrustedSeen: untrusted.seen },
+      pending: o.pending,
+      replaceId: paused.id,
+      log,
+    });
+    // Pending approvals again: refresh the message's parts now that the new rows exist.
+    await db.update(messages).set({ parts: await refreshApprovalParts(o.parts) }).where(eq(messages.id, messageId));
+    return;
+  }
+  const error = answerError({ ...o, steps: paused.steps + o.steps });
+  await cancelLeftovers(paused.id);
+  await db.delete(pausedAnswers).where(eq(pausedAnswers.id, paused.id));
+  await db
+    .update(messages)
+    .set({
+      content: o.text,
+      reasoning: o.reasoning || null,
+      parts: await refreshApprovalParts(o.parts),
+      sources: o.sources.length ? o.sources : null,
+      ...totals,
+      contextTokens: error ? null : paused.contextTokens,
+      error,
+      status: 'done',
+    })
+    .where(eq(messages.id, messageId));
+}
+
+setResumer('chat', resumeChat);

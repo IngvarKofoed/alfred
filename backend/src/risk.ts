@@ -1,0 +1,129 @@
+/**
+ * Tool risk levels (docs/specs/2026-12-22-tool-risk-and-approvals.md, ARCHITECTURE.md §5). Each
+ * Alfred tool declares its level here, per action where one tool does several things. An agent's
+ * `toolRisk` can only raise a level. A `consequential` call never runs without the user's
+ * approval. The level is computed in code at call time, so nothing the model reads can lower it.
+ */
+import type { Agent, RiskLevel } from './db/schema.js';
+
+export type { RiskLevel };
+
+export const RISK_LEVELS: readonly RiskLevel[] = ['read', 'write-local', 'consequential'];
+
+const rank = (l: RiskLevel) => RISK_LEVELS.indexOf(l);
+
+export function stricter(a: RiskLevel, b: RiskLevel): RiskLevel {
+  return rank(a) >= rank(b) ? a : b;
+}
+
+export function isRiskLevel(v: unknown): v is RiskLevel {
+  return typeof v === 'string' && (RISK_LEVELS as readonly string[]).includes(v);
+}
+
+type Entry = {
+  /** The default level, shown in settings: the lowest the tool ever has. */
+  level: RiskLevel;
+  describe: string;
+  /** The level of one call, when it depends on the input. */
+  risk?: (input: unknown) => RiskLevel;
+};
+
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+
+/** Every Alfred tool. A tool missing here counts as consequential. */
+export const TOOL_RISK: Record<string, Entry> = {
+  fetch_page: { level: 'read', describe: 'Reads a web page.' },
+  search_history: { level: 'read', describe: 'Searches the conversation history.' },
+  list_tasks: { level: 'read', describe: 'Lists the agent\'s scheduled tasks.' },
+  memory: {
+    level: 'read',
+    describe: 'Reads its memory files; writing them is write-local.',
+    risk: (input) => (obj(input).command === 'view' ? 'read' : 'write-local'),
+  },
+  create_task: { level: 'write-local', describe: 'Creates a scheduled task.' },
+  update_task: { level: 'write-local', describe: 'Changes a scheduled task (schedule, notes, pause, resume).' },
+  cancel_task: { level: 'write-local', describe: 'Cancels a scheduled task.' },
+  notify_user: { level: 'write-local', describe: 'Sends you a message and push notification from a task run.' },
+};
+
+/** Tools the provider runs itself: always `read`, never gated; only web access turns them off. */
+export const PROVIDER_TOOLS: Record<string, { describe: string }> = {
+  web_search: { describe: 'Searches the web (run by the provider, can\'t require approval).' },
+  url_context: { describe: 'Reads web pages (run by Google, can\'t require approval).' },
+};
+
+export type ToolInfo = { name: string; level: RiskLevel; description: string; gateable: boolean };
+
+/** The registry for the settings UI (`GET /api/tools`). */
+export function toolList(): ToolInfo[] {
+  return [
+    ...Object.entries(TOOL_RISK).map(([name, e]) => ({ name, level: e.level, description: e.describe, gateable: true })),
+    ...Object.entries(PROVIDER_TOOLS).map(([name, e]) => ({ name, level: 'read' as const, description: e.describe, gateable: false })),
+  ];
+}
+
+/**
+ * The level of this call: the strictest of the tool's level for this input and the agent's
+ * override. Unknown tools are consequential, so a tool forgotten in the registry fails closed.
+ */
+export function effectiveRisk(agent: Pick<Agent, 'toolRisk'>, toolName: string, input: unknown): RiskLevel {
+  if (Object.hasOwn(PROVIDER_TOOLS, toolName)) return 'read';
+  const entry = Object.hasOwn(TOOL_RISK, toolName) ? TOOL_RISK[toolName] : undefined;
+  if (!entry) return 'consequential';
+  let level = entry.risk ? entry.risk(input) : entry.level;
+  const override = (agent.toolRisk ?? {})[toolName];
+  if (isRiskLevel(override)) level = stricter(level, override);
+  return level;
+}
+
+/** Why a toolRisk map can't be saved, or undefined when it can. Overrides may only raise a level. */
+export function checkToolRisk(map: Record<string, unknown>): string | undefined {
+  for (const [name, level] of Object.entries(map)) {
+    if (Object.hasOwn(PROVIDER_TOOLS, name)) return `${name} is run by the provider and can't require approval.`;
+    if (!Object.hasOwn(TOOL_RISK, name)) return `Unknown tool "${name}".`;
+    if (!isRiskLevel(level)) return `"${String(level)}" isn't a risk level (read, write-local, consequential).`;
+    const def = TOOL_RISK[name]!.level;
+    if (rank(level) < rank(def)) return `${name} can't be lowered below its default level, ${def}.`;
+  }
+  return undefined;
+}
+
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const clip = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** The approval card's plain line. The raw input is always shown in full below it. */
+export function summarize(toolName: string, input: unknown): string {
+  const o = obj(input);
+  const title = str(o.title);
+  const when = str(o.scheduleText);
+  switch (toolName) {
+    case 'create_task':
+      return `Create task "${clip(title ?? '?')}"${when ? ` — ${clip(when)}` : ''}`;
+    case 'update_task': {
+      const what = [title && `title "${clip(title)}"`, when && `schedule ${clip(when)}`, str(o.status), o.notes !== undefined && 'notes', o.instructions !== undefined && 'instructions']
+        .filter(Boolean)
+        .join(', ');
+      return `Change task ${str(o.id) ?? '?'}${what ? `: ${what}` : ''}`;
+    }
+    case 'cancel_task':
+      return `Cancel task ${str(o.id) ?? '?'}`;
+    case 'notify_user':
+      return `Send you: "${clip(str(o.message) ?? '', 120)}"`;
+    case 'fetch_page':
+      return `Read ${str(o.url) ?? 'a web page'}`;
+    case 'search_history':
+      return `Search the conversation for "${clip(str(o.query) ?? '')}"`;
+    case 'list_tasks':
+      return 'List its tasks';
+    case 'memory': {
+      const cmd = str(o.command) ?? '?';
+      const path = str(o.path) ?? '';
+      if (cmd === 'view') return `View memory ${path}`.trim();
+      if (cmd === 'rename') return `Rename memory file ${path} to ${str(o.new_path) ?? '?'}`;
+      if (cmd === 'delete') return `Delete memory file ${path}`;
+      return `Change memory file ${path} (${cmd})`;
+    }
+    default:
+      return `Use the tool ${toolName}`;
+  }
+}

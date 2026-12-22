@@ -1,7 +1,15 @@
-import { useState, type FormEvent } from 'react';
-import { api, type Agent, type AgentInput, type ProviderOption } from './api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { api, RISK_LEVELS, type Agent, type AgentInput, type ProviderOption, type RiskLevel, type Tool } from './api';
 import { ModelPicker } from './ModelPicker';
 import { noTasksText } from './tasks';
+
+const RISK_LABELS: Record<RiskLevel, string> = {
+  read: 'Read',
+  'write-local': 'Write locally',
+  consequential: 'Ask me first',
+};
+
+const stricter = (a: RiskLevel, b: RiskLevel) => RISK_LEVELS.indexOf(a) > RISK_LEVELS.indexOf(b);
 
 type Props = {
   agent?: Agent;
@@ -35,6 +43,14 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
   const tasks = providers.find((p) => p.id === form.provider)?.models.find((m) => m.id === form.model)?.tasks;
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [tools, setTools] = useState<Tool[]>();
+  const [toolsError, setToolsError] = useState<string>();
+
+  // Permissions are set on an existing agent only.
+  const editing = Boolean(agent);
+  useEffect(() => {
+    if (editing) api.tools().then(setTools, (err: Error) => setToolsError(err.message));
+  }, [editing]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -42,6 +58,15 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
     setError(undefined);
     try {
       const input = { ...form, dailyBudgetUsd: Number(budget) };
+      // Only what is stricter than the default is stored. Without the list, leave it as it was.
+      if (tools) {
+        input.toolRisk = Object.fromEntries(
+          tools.flatMap((t) => {
+            const level = form.toolRisk?.[t.name];
+            return t.gateable && level && stricter(level, t.level) ? [[t.name, level]] : [];
+          }),
+        );
+      }
       onSaved(agent ? await api.updateAgent(agent.id, input) : await api.createAgent(input));
     } catch (err) {
       setError((err as Error).message);
@@ -115,6 +140,42 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
         />
         <small>Limits what task runs may spend per day. Chat doesn't count.</small>
       </label>
+
+      {agent && (
+        <fieldset className="tool-permissions">
+          <legend>Tool permissions</legend>
+          {toolsError && <p className="error">{toolsError}</p>}
+          {!tools && !toolsError && <p className="empty">Loading…</p>}
+          {tools?.map((t) => (
+            <div className="tool" key={t.name}>
+              <div>
+                <code>{t.name}</code>
+                <small>{t.description}</small>
+                <small>
+                  {t.gateable ? `Default: ${RISK_LABELS[t.level]}` : "Run by the provider — can't require approval"}
+                </small>
+              </div>
+              {t.gateable && (
+                <select
+                  aria-label={`Permission for ${t.name}`}
+                  value={
+                    form.toolRisk?.[t.name] && stricter(form.toolRisk[t.name], t.level) ? form.toolRisk[t.name] : t.level
+                  }
+                  onChange={(e) =>
+                    setForm({ ...form, toolRisk: { ...form.toolRisk, [t.name]: e.target.value as RiskLevel } })
+                  }
+                >
+                  {RISK_LEVELS.slice(RISK_LEVELS.indexOf(t.level)).map((level) => (
+                    <option key={level} value={level}>
+                      {RISK_LABELS[level]}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ))}
+        </fieldset>
+      )}
 
       {error && <p className="error">{error}</p>}
 

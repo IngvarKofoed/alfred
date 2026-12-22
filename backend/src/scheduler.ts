@@ -4,15 +4,28 @@
  * a 10-minute time limit, and recovery of runs a restart interrupted. The run itself is
  * injected, so the state handling is tested without a model.
  */
-import { and, asc, desc, eq, gte, isNotNull, lte, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, gte, isNotNull, lte, notInArray, sql } from 'drizzle-orm';
+import {
+  addCost,
+  addTokens,
+  cancelLeftovers,
+  cancelPaused,
+  continueAnswer,
+  expireApprovals,
+  recoverApprovals,
+  refreshApprovalParts,
+  savePause,
+  setResumer,
+} from './approvals.js';
 import { taskCostToday } from './cost.js';
 import { db } from './db/client.js';
 import type { StoredPart } from './activity.js';
-import { type Agent, agents, messages, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
+import { type Agent, agents, messages, type PausedAnswer, pausedAnswers, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
 import { taskSupport, taskSupportText } from './llm.js';
 import { memoryPrompt, memoryTool } from './memory.js';
 import { notify } from './notify.js';
-import { errorText, mergeTools, runAnswer } from './runner.js';
+import type { ModelMessage } from 'ai';
+import { errorText, isPaused, mergeTools, runAnswer, type RunningAnswer } from './runner.js';
 import { afterBudgetSkip, afterRun, isScheduledRun, type RunEnd } from './schedule.js';
 import { runTaskTools } from './taskTools.js';
 import { localTime, sentStamp, startOfLocalDay } from './time.js';
@@ -35,6 +48,10 @@ export type RunContext = {
   state: { notifications: number; scheduleChanged: boolean };
   now: () => Date;
   log: Log;
+  /** Whether the run stands for a scheduled one (saved when it pauses). */
+  scheduled: boolean;
+  /** Set when the run continues after approval (docs/specs/2026-12-22-tool-risk-and-approvals.md). */
+  paused?: PausedAnswer;
 };
 
 export type RunOutput = {
@@ -44,6 +61,8 @@ export type RunOutput = {
   outputTokens?: number;
   cost: number | null;
   error: string | null;
+  /** The run paused for approval; its paused answer is saved. Values are the totals so far. */
+  paused?: boolean;
 };
 
 export type RunFn = (ctx: RunContext) => Promise<RunOutput>;
@@ -149,7 +168,23 @@ export function createScheduler(opts: SchedulerOptions = {}) {
    * Starts a run of the task. Resolves once the run has started (its `running` row exists)
    * or was skipped; the run itself continues in the background.
    */
-  function launch(task: Task, trigger: 'schedule' | 'manual'): Promise<RunNowResult> {
+  /** A run of the task waiting for approval counts as running. */
+  async function waiting(taskId: string): Promise<boolean> {
+    const [r] = await db
+      .select({ id: taskRuns.id })
+      .from(taskRuns)
+      .where(and(eq(taskRuns.taskId, taskId), eq(taskRuns.status, 'awaiting_approval')))
+      .limit(1);
+    return Boolean(r);
+  }
+
+  async function launch(task: Task, trigger: 'schedule' | 'manual'): Promise<RunNowResult> {
+    if (running.has(task.id)) return { ok: false, code: 409, error: 'This task is already running.' };
+    if (await waiting(task.id)) return { ok: false, code: 409, error: 'This task is waiting for your approval.' };
+    return start(task, trigger);
+  }
+
+  function start(task: Task, trigger: 'schedule' | 'manual'): Promise<RunNowResult> {
     if (running.has(task.id)) return Promise.resolve({ ok: false, code: 409, error: 'This task is already running.' });
     if (running.size >= maxConcurrent) {
       return Promise.resolve({ ok: false, code: 409, error: 'Both task run slots are busy; try again shortly.' });
@@ -197,17 +232,51 @@ export function createScheduler(opts: SchedulerOptions = {}) {
     })();
   }
 
-  async function execute(task: Task, agent: Agent, started: TaskRun, scheduled: boolean, controller: AbortController) {
-    const state = { notifications: 0, scheduleChanged: false };
+  async function execute(task: Task, agent: Agent, started: TaskRun, scheduled: boolean, controller: AbortController, paused?: PausedAnswer) {
+    const state = paused
+      ? { notifications: started.notifications, scheduleChanged: paused.snapshot.scheduleChanged ?? false }
+      : { notifications: 0, scheduleChanged: false };
+    // The time limit applies to each running segment, not to the wait for approval.
     const timeout = setTimeout(() => controller.abort('timeout'), timeoutMs);
     let out: RunOutput;
     try {
-      out = await run({ task, agent, runId: started.id, signal: controller.signal, state, now, log });
+      out = await run({ task, agent, runId: started.id, signal: controller.signal, state, now, log, scheduled, paused });
     } catch (err) {
-      out = { content: '', parts: null, cost: null, error: errorText(err) };
+      out = paused
+        ? { content: started.content, parts: started.parts, inputTokens: started.inputTokens ?? undefined, outputTokens: started.outputTokens ?? undefined, cost: started.cost, error: errorText(err) }
+        : { content: '', parts: null, cost: null, error: errorText(err) };
     } finally {
       clearTimeout(timeout);
     }
+
+    if (out.paused && !controller.signal.aborted) {
+      // Waiting for approval: the slot is freed, and the task's schedule isn't touched.
+      try {
+        await db
+          .update(taskRuns)
+          .set({
+            status: 'awaiting_approval',
+            content: out.content,
+            parts: await refreshApprovalParts(out.parts),
+            inputTokens: out.inputTokens ?? null,
+            outputTokens: out.outputTokens ?? null,
+            cost: out.cost,
+            error: null,
+          })
+          .where(eq(taskRuns.id, started.id));
+      } catch (err) {
+        log(err, 'saving a paused task run failed');
+      }
+      return;
+    }
+    // The answer ended (or was stopped): it won't continue.
+    const [leftover] = await db.select({ id: pausedAnswers.id }).from(pausedAnswers).where(eq(pausedAnswers.taskRunId, started.id));
+    if (leftover) {
+      await cancelLeftovers(leftover.id).catch((err) => log(err, 'closing approvals failed'));
+      await db.delete(pausedAnswers).where(eq(pausedAnswers.id, leftover.id));
+    }
+    // A continued run compares against the schedule from before the run.
+    if (paused?.snapshot.scheduleBefore) task = { ...task, schedule: paused.snapshot.scheduleBefore };
 
     let end: RunEnd['status'];
     let error = out.error;
@@ -236,7 +305,7 @@ export function createScheduler(opts: SchedulerOptions = {}) {
           finishedAt: t,
           status: end === 'interrupted' ? 'failed' : end,
           content: out.content,
-          parts: out.parts,
+          parts: await refreshApprovalParts(out.parts),
           inputTokens: out.inputTokens ?? null,
           outputTokens: out.outputTokens ?? null,
           cost: out.cost,
@@ -266,6 +335,8 @@ export function createScheduler(opts: SchedulerOptions = {}) {
     if (ticking) return ticking;
     ticking = (async () => {
       try {
+        await expireApprovals(now());
+        await resumeDecided();
         const due = await db
           .select()
           .from(tasks)
@@ -275,6 +346,7 @@ export function createScheduler(opts: SchedulerOptions = {}) {
           if (stopping || running.size >= maxConcurrent) break;
           if (running.has(task.id)) continue;
           try {
+            // A run waiting for approval: this time is skipped, never run twice at once.
             await launch(task, 'schedule');
           } catch (err) {
             log(err, 'starting a task run failed');
@@ -289,8 +361,126 @@ export function createScheduler(opts: SchedulerOptions = {}) {
     return ticking;
   }
 
+  /**
+   * Continues a task run whose approvals are all decided, in a free slot. When none is free, the
+   * loop tries again at its next tick.
+   */
+  async function resumeRun(paused: PausedAnswer): Promise<void> {
+    if (stopping || !paused.taskId || !paused.taskRunId) return;
+    if (running.has(paused.taskId) || running.size >= maxConcurrent) return;
+    const controller = new AbortController();
+    let finish!: () => void;
+    const done = new Promise<void>((r) => (finish = r));
+    running.set(paused.taskId, { agentId: paused.agentId, controller, done });
+    const release = () => {
+      running.delete(paused.taskId!);
+      finish();
+    };
+    try {
+      const [current] = await db.select().from(pausedAnswers).where(eq(pausedAnswers.id, paused.id));
+      const [task] = await db.select().from(tasks).where(eq(tasks.id, paused.taskId));
+      const [agent] = await db.select().from(agents).where(eq(agents.id, paused.agentId));
+      // Checked before the run is marked running: a run closed meanwhile (stopWaiting) must not
+      // be left `running` with nothing to finish it.
+      if (!current || !task || !agent) {
+        release();
+        return;
+      }
+      const [run] = await db
+        .update(taskRuns)
+        .set({ status: 'running' })
+        .where(
+          and(
+            eq(taskRuns.id, paused.taskRunId),
+            eq(taskRuns.status, 'awaiting_approval'),
+            // In the same statement as the status change: a stop that has deleted the paused
+            // row (stopWaiting) can't be overtaken between a check and this update.
+            exists(db.select({ id: pausedAnswers.id }).from(pausedAnswers).where(eq(pausedAnswers.id, paused.id))),
+          ),
+        )
+        .returning();
+      if (!run) {
+        release();
+        return;
+      }
+      void execute(task, agent, run, current.snapshot.scheduled ?? false, controller, current).finally(release);
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
+  /** Task runs whose approvals are all decided but that haven't continued yet. */
+  async function resumeDecided(): Promise<void> {
+    const rows = await db
+      .select({ p: pausedAnswers })
+      .from(pausedAnswers)
+      .innerJoin(taskRuns, eq(pausedAnswers.taskRunId, taskRuns.id))
+      .where(
+        and(
+          eq(pausedAnswers.kind, 'task'),
+          eq(taskRuns.status, 'awaiting_approval'),
+          sql`not exists (select 1 from approvals a where a.paused_answer_id = ${pausedAnswers.id} and a.status = 'pending')`,
+        ),
+      );
+    for (const { p } of rows) {
+      if (stopping || running.size >= maxConcurrent) break;
+      await resumeRun(p).catch((err) => log(err, 'continuing a task run failed'));
+    }
+  }
+
+  /** Closes a waiting run as `stopped` (task paused, cancelled or deleted): nothing of it runs. */
+  async function stopWaiting(taskId: string): Promise<void> {
+    const rows = await db.select().from(pausedAnswers).where(eq(pausedAnswers.taskId, taskId));
+    for (const p of rows) {
+      // Marked stopped before the paused row goes, so a resume starting now finds nothing to take.
+      if (p.taskRunId) {
+        await db
+          .update(taskRuns)
+          .set({ status: 'stopped', finishedAt: now() })
+          .where(and(eq(taskRuns.id, p.taskRunId), eq(taskRuns.status, 'awaiting_approval')));
+      }
+      await cancelPaused(p, 'the task was stopped');
+      if (p.taskRunId) {
+        const [r] = await db.select({ parts: taskRuns.parts }).from(taskRuns).where(eq(taskRuns.id, p.taskRunId));
+        if (r?.parts) await db.update(taskRuns).set({ parts: await refreshApprovalParts(r.parts) }).where(eq(taskRuns.id, p.taskRunId));
+        await updateTask(taskId, { lastRunAt: now() });
+      }
+    }
+    // A resume that took the run just before the stop is aborted, and records `stopped`.
+    running.get(taskId)?.controller.abort('stopped');
+  }
+
+  /** Closes a run whose answer was continuing when the backend stopped (startup). */
+  async function closeInterrupted(p: PausedAnswer, error: string): Promise<void> {
+    if (!p.taskRunId) return;
+    const [r] = await db.select().from(taskRuns).where(eq(taskRuns.id, p.taskRunId));
+    if (!r || (r.status !== 'running' && r.status !== 'awaiting_approval')) return;
+    const t = now();
+    await db
+      .update(taskRuns)
+      .set({ status: 'failed', finishedAt: t, error, parts: await refreshApprovalParts(r.parts) })
+      .where(eq(taskRuns.id, r.id));
+    const [task] = await db.select().from(tasks).where(eq(tasks.id, r.taskId));
+    if (!task) return;
+    const transition = afterRun(
+      task,
+      { status: 'interrupted', error, notifications: r.notifications, scheduleChanged: p.snapshot.scheduleChanged },
+      p.snapshot.scheduled ?? false,
+      t,
+    );
+    await updateTask(task.id, transition.patch);
+    if (transition.notice) {
+      const [agent] = await db.select().from(agents).where(eq(agents.id, task.agentId));
+      if (agent) await systemNotice(agent, transition.notice, task.id);
+    }
+  }
+
+  setResumer('task', resumeRun);
+
   /** Marks runs left `running` by a crash or restart as failed and moves their tasks on. */
   async function recover(): Promise<void> {
+    await recoverApprovals({ closeTask: closeInterrupted, log, now: now() });
     const stale = await db.select().from(taskRuns).where(eq(taskRuns.status, 'running'));
     for (const r of stale) {
       if (running.has(r.taskId)) continue;
@@ -338,6 +528,7 @@ export function createScheduler(opts: SchedulerOptions = {}) {
 
     tick,
     recover,
+    resumeDecided,
 
     /** "Run now" from the UI. */
     async runNow(taskId: string): Promise<RunNowResult> {
@@ -356,12 +547,17 @@ export function createScheduler(opts: SchedulerOptions = {}) {
       return running.has(taskId);
     },
 
-    /** Aborts the task's run in progress (recorded as `stopped`); resolves when it is saved. */
-    stopTask(taskId: string): Promise<void> {
+    /**
+     * Aborts the task's run in progress (recorded as `stopped`), or closes its run waiting for
+     * approval; resolves when it is saved.
+     */
+    async stopTask(taskId: string): Promise<void> {
       const e = running.get(taskId);
-      if (!e) return Promise.resolve();
-      e.controller.abort('stopped');
-      return e.done;
+      if (e) {
+        e.controller.abort('stopped');
+        await e.done;
+      }
+      await stopWaiting(taskId);
     },
 
     /** Aborts every run of the agent; resolves when they are saved. */
@@ -423,7 +619,8 @@ export function taskRunPrompt(
 /** Runs the task with the agent's model. */
 export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   const { task, agent } = ctx;
-  const support = taskSupport(agent.provider, agent.model);
+  const snap = ctx.paused?.snapshot;
+  const support = taskSupport(snap?.provider ?? agent.provider, snap?.model ?? agent.model);
   if (!support.ok) throw new Error(taskSupportText(support));
 
   const earlierRuns = await db
@@ -439,9 +636,12 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     .orderBy(desc(messages.createdAt))
     .limit(5);
 
-  const produced = { provider: agent.provider, model: agent.model, level: agent.level };
+  const s = ctx.paused?.snapshot;
+  // A continued run uses the model and web setting it paused with.
+  const runAgent = s ? { ...agent, provider: s.provider, model: s.model, level: s.level, webAccess: s.webAccess } : agent;
+  const produced = { provider: runAgent.provider, model: runAgent.model, level: runAgent.level };
   const tools = mergeTools(
-    toolsFor(agent),
+    toolsFor(runAgent),
     // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
     memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
@@ -455,15 +655,59 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
       },
     }),
   );
-  const { outcome } = runAnswer({
+  const untrusted = { seen: s?.untrustedSeen ?? false };
+  const pause = async (o: Awaited<RunningAnswer['outcome']>, prompt: ModelMessage[], system: string, totals: Totals, steps: number) => {
+    await savePause({
+      agent,
+      kind: 'task',
+      taskId: task.id,
+      taskRunId: ctx.runId,
+      messages: [...prompt, ...o.responseMessages],
+      parts: o.parts,
+      ...totals,
+      contextTokens: null,
+      steps,
+      snapshot: {
+        system,
+        provider: runAgent.provider,
+        model: runAgent.model,
+        level: runAgent.level,
+        webAccess: runAgent.webAccess,
+        untrustedSeen: untrusted.seen,
+        scheduled: ctx.scheduled,
+        scheduleBefore: s?.scheduleBefore ?? task.schedule,
+        scheduleChanged: ctx.state.scheduleChanged,
+      },
+      pending: o.pending,
+      replaceId: ctx.paused?.id,
+      log: ctx.log,
+    });
+    return { content: o.text, parts: o.parts, inputTokens: totals.inputTokens ?? undefined, outputTokens: totals.outputTokens ?? undefined, cost: totals.cost, error: null, paused: true };
+  };
+
+  if (ctx.paused) {
+    const p = ctx.paused;
+    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, signal: ctx.signal, log: ctx.log });
+    const o = await r.outcome;
+    const totals = { inputTokens: addTokens(p.inputTokens, o.inputTokens), outputTokens: addTokens(p.outputTokens, o.outputTokens), cost: addCost(p.cost, o.cost) };
+    if (isPaused(o)) return pause(o, prompt, p.snapshot.system, totals, p.steps + o.steps);
+    return { content: o.text, parts: o.parts, inputTokens: totals.inputTokens ?? undefined, outputTokens: totals.outputTokens ?? undefined, cost: totals.cost, error: o.error };
+  }
+
+  const prompt: ModelMessage[] = [{ role: 'user', content: `${sentStamp(ctx.now())}\n${task.instructions}` }];
+  const { outcome, system } = runAnswer({
     agent,
     system: [await memoryPrompt(agent.id, 'read'), taskRunPrompt(task, earlierRuns.reverse(), earlierNotifications.reverse())].join('\n\n'),
-    messages: [{ role: 'user', content: `${sentStamp(ctx.now())}\n${task.instructions}` }],
+    messages: prompt,
     tools,
     signal: ctx.signal,
+    untrusted,
     log: ctx.log,
   });
   const o = await outcome;
+  if (isPaused(o)) {
+    return pause(o, prompt, system, { inputTokens: o.inputTokens ?? null, outputTokens: o.outputTokens ?? null, cost: o.cost }, o.steps);
+  }
   return {
     content: o.text,
     parts: o.parts,
@@ -473,3 +717,5 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     error: o.error,
   };
 }
+
+type Totals = { inputTokens: number | null; outputTokens: number | null; cost: number | null };

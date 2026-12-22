@@ -184,6 +184,8 @@ const defaultFlush: FlushFn = async ({ agent, messages: msgs, signal, messageId 
     system: await memoryPrompt(agent.id, 'write'),
     messages: msgs,
     tools: memoryTool(agent.id, { source: 'flush', messageId, onChange: () => changes++ }),
+    // The flush never pauses: a call that would need approval is denied and doesn't run.
+    approval: 'deny',
     signal,
   });
   const o = await outcome;

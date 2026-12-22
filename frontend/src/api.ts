@@ -8,6 +8,10 @@ export type Agent = {
   model: string;
   level: string;
   webAccess: boolean;
+  /** Tools raised above their default level. */
+  toolRisk: Record<string, RiskLevel>;
+  /** Only in the agent list: approvals waiting for a decision. */
+  pendingApprovals?: number;
   /** Cap on task runs per day. A Postgres numeric, so it may arrive as a string. */
   dailyBudgetUsd: number | string;
   /** Only in the agent list: when the newest message was written. */
@@ -18,7 +22,52 @@ export type Agent = {
 
 export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess'> & {
   dailyBudgetUsd: number;
+  toolRisk?: Record<string, RiskLevel>;
 };
+
+/** Least strict first. */
+export const RISK_LEVELS = ['read', 'write-local', 'consequential'] as const;
+export type RiskLevel = (typeof RISK_LEVELS)[number];
+
+export type Tool = {
+  name: string;
+  /** The default level. */
+  level: RiskLevel;
+  description: string;
+  /** False for tools the provider runs, which can't require approval. */
+  gateable: boolean;
+};
+
+export type ApprovalStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'expired'
+  | 'cancelled'
+  | 'executing'
+  | 'done'
+  | 'failed';
+
+/** A tool call that needs your decision, as a part of the answer that made it. */
+export type ApprovalData = {
+  approvalId: string;
+  toolName: string;
+  input: unknown;
+  summary: string;
+  status: ApprovalStatus;
+  reason?: string | null;
+};
+
+export type Approval = Omit<ApprovalData, 'approvalId'> & {
+  id: string;
+  agentId: string;
+  agentName: string;
+  origin: { kind: 'chat'; messageId: string } | { kind: 'task'; taskId: string; taskTitle: string; runId: string };
+  createdAt: string;
+  decidedAt: string | null;
+};
+
+export type MessageStatus = 'done' | 'awaiting_approval' | 'resuming';
 
 export type ModelOption = {
   id: string;
@@ -54,6 +103,7 @@ export type StoredPart =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'data-activity'; id: string; data: Activity }
+  | { type: 'data-approval'; id: string; data: ApprovalData }
   | { type: 'data-sources'; id: 'sources'; data: { sources: Source[] } };
 
 export type StoredMessage = {
@@ -75,6 +125,7 @@ export type StoredMessage = {
   taskTitle?: string | null;
   /** A notice from the backend itself, not the model. */
   system?: boolean;
+  status?: MessageStatus;
   createdAt: string;
 };
 
@@ -88,15 +139,19 @@ export type MessageMeta = {
   taskId?: string;
   taskTitle?: string;
   system?: boolean;
+  status?: MessageStatus;
   /** Only on messages loaded from the server, not on ones still only in this browser. */
   createdAt?: string;
 };
 
-export type ChatMessage = UIMessage<MessageMeta, { activity: Activity; sources: { sources: Source[] } }>;
+export type ChatMessage = UIMessage<
+  MessageMeta,
+  { activity: Activity; approval: ApprovalData; sources: { sources: Source[] } }
+>;
 
 export type Schedule = { type: 'cron'; expr: string } | { type: 'once'; at: string };
 export type TaskStatus = 'active' | 'paused' | 'done' | 'failed' | 'cancelled';
-export type RunStatus = 'running' | 'done' | 'failed' | 'stopped' | 'skipped_budget';
+export type RunStatus = 'running' | 'awaiting_approval' | 'done' | 'failed' | 'stopped' | 'skipped_budget';
 
 export type TaskRun = {
   id: string;
@@ -194,6 +249,10 @@ export const api = {
   updateAgent: (id: string, patch: Partial<AgentInput>) =>
     request<Agent>(`/agents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteAgent: (id: string) => request<void>(`/agents/${id}`, { method: 'DELETE' }),
+  tools: () => request<Tool[]>('/tools'),
+  approvals: (status: 'pending' | 'recent') => request<Approval[]>(`/approvals?status=${status}`),
+  decideApproval: (id: string, approved: boolean, reason?: string) =>
+    request<{ approval: Approval }>(`/approvals/${id}`, { method: 'POST', body: JSON.stringify({ approved, reason }) }),
   stopAgent: (id: string) => request<void>(`/agents/${id}/stop`, { method: 'POST' }),
   messages: async (id: string): Promise<ChatMessage[]> =>
     (await request<StoredMessage[]>(`/agents/${id}/messages`)).map(toChatMessage),
@@ -235,6 +294,7 @@ function toChatMessage(m: StoredMessage): ChatMessage {
       taskId: m.taskId ?? undefined,
       taskTitle: m.taskTitle ?? undefined,
       system: m.system || undefined,
+      status: m.status,
       createdAt: m.createdAt,
     },
   };

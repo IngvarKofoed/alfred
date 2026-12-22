@@ -56,11 +56,14 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
   const latest = useRef({ messages, busy, sends: 0 });
   latest.current.messages = messages;
   latest.current.busy = busy;
+  /** Numbers the reloads, so a slow response can't replace a newer one. */
+  const reloads = useRef({ started: 0, applied: 0 });
 
   // Picks up messages that task runs posted, and new summaries. Never while an answer is streaming.
   const reload = async () => {
     if (latest.current.busy) return;
     const { sends } = latest.current;
+    const seq = ++reloads.current.started;
     const [stored, summaries] = await Promise.all([
       api.messages(agent.id).catch(() => undefined),
       api.compactions(agent.id).catch(() => undefined),
@@ -68,6 +71,8 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
     if (summaries) setCompactions(summaries);
     // Discard a response that a newer message has overtaken.
     if (!stored || latest.current.busy || latest.current.sends !== sends) return;
+    if (seq < reloads.current.applied) return;
+    reloads.current.applied = seq;
     const current = latest.current.messages;
     const ids = new Set(stored.map((m) => m.id));
     // Keep what the server doesn't have (yet), e.g. a stopped answer still being saved.
@@ -78,6 +83,32 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
     setMessages(next);
   };
   useRefresh(reload);
+
+  // A paused or resuming answer isn't streamed, so poll until it is done. Any message counts:
+  // a task may have posted after the waiting answer.
+  const waiting = messages.some((m) => m.metadata?.status && m.metadata.status !== 'done');
+  const poll = useRef(reload);
+  poll.current = reload;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void poll.current();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+
+  // The continued answer may have changed the agent's tasks.
+  const wasWaiting = useRef(waiting);
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) onAnswered();
+    wasWaiting.current = waiting;
+  }, [waiting, onAnswered]);
+
+  const onDecided = () => {
+    // For the approvals badge.
+    onAnswered();
+    void reload();
+  };
 
   const wasBusy = useRef(false);
   useEffect(() => {
@@ -129,7 +160,12 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
         {messages.map((m, i) => (
           <Fragment key={m.id}>
             {dividers.get(i)?.map((c) => <Divider key={c.id} compaction={c} />)}
-            <MessageView message={m} providers={providers} live={busy && i === messages.length - 1} />
+            <MessageView
+              message={m}
+              providers={providers}
+              live={(busy && i === messages.length - 1) || m.metadata?.status === 'resuming'}
+              onDecided={onDecided}
+            />
           </Fragment>
         ))}
         {dividers.get(messages.length)?.map((c) => <Divider key={c.id} compaction={c} />)}
@@ -172,9 +208,10 @@ type MessageViewProps = {
   providers: ProviderOption[];
   /** The answer is still being streamed. */
   live: boolean;
+  onDecided: () => void;
 };
 
-function MessageView({ message, providers, live }: MessageViewProps) {
+function MessageView({ message, providers, live, onDecided }: MessageViewProps) {
   const meta = message.metadata;
 
   if (message.role === 'user') {
@@ -209,7 +246,8 @@ function MessageView({ message, providers, live }: MessageViewProps) {
           )}
         </div>
       )}
-      <AnswerParts parts={message.parts} live={live} />
+      <AnswerParts parts={message.parts} live={live} onDecided={onDecided} />
+      {meta?.status === 'resuming' && <div className="activity">Working…</div>}
       {meta?.error && <p className="error">{meta.error}</p>}
       {footer && <div className="meta">{footer}</div>}
     </div>
@@ -245,11 +283,9 @@ function dividerPositions(messages: ChatMessage[], compactions: Compaction[]): M
   return out;
 }
 
-/** Whether two versions of the conversation show the same messages and text, with the same known times. */
+/** Whether two versions of the conversation show the same messages, parts and status, with the same known times. */
 function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
-  const text = (m: ChatMessage) => m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
-  const timed = (m: ChatMessage) => Boolean(m.metadata?.createdAt);
-  return (
-    a.length === b.length && a.every((m, i) => m.id === b[i].id && timed(m) === timed(b[i]) && text(m) === text(b[i]))
-  );
+  const shown = (m: ChatMessage) =>
+    JSON.stringify([m.parts, m.metadata?.status, m.metadata?.error, Boolean(m.metadata?.createdAt)]);
+  return a.length === b.length && a.every((m, i) => m.id === b[i].id && shown(m) === shown(b[i]));
 }

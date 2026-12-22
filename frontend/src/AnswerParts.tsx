@@ -1,15 +1,26 @@
 import type { ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
-import type { Activity, ChatMessage, Source } from './api';
+import type { Activity, ApprovalData, ChatMessage, Source } from './api';
+import { ApprovalCard } from './ApprovalCard';
 import { fileName } from './format';
 
 type Block =
   | { type: 'reasoning'; text: string }
   | { type: 'text'; text: string }
-  | { type: 'activity'; activity: Activity };
+  | { type: 'activity'; activity: Activity }
+  | { type: 'approval'; approval: ApprovalData };
 
 /** The answer's text, reasoning and activity rows in order, followed by its sources. */
-export function AnswerParts({ parts, live }: { parts: ChatMessage['parts']; live: boolean }) {
+export function AnswerParts({
+  parts,
+  live,
+  onDecided,
+}: {
+  parts: ChatMessage['parts'];
+  live: boolean;
+  /** An approval in this answer was decided, or turned out to be decided already. */
+  onDecided?: () => void;
+}) {
   const blocks: Block[] = [];
   const sources = new Map<string, Source>();
 
@@ -23,6 +34,8 @@ export function AnswerParts({ parts, live }: { parts: ChatMessage['parts']; live
       blocks.push({ type: 'text', text: part.text });
     } else if (part.type === 'data-activity') {
       blocks.push({ type: 'activity', activity: part.data });
+    } else if (part.type === 'data-approval') {
+      blocks.push({ type: 'approval', approval: part.data });
     } else if (part.type === 'data-sources') {
       for (const source of part.data.sources) sources.set(source.url, source);
     }
@@ -40,6 +53,9 @@ export function AnswerParts({ parts, live }: { parts: ChatMessage['parts']; live
           );
         }
         if (block.type === 'activity') return <ActivityRow key={i} activity={block.activity} live={live} />;
+        if (block.type === 'approval') {
+          return <ApprovalCard key={block.approval.approvalId} {...block.approval} onDecided={onDecided} />;
+        }
         return (
           <div className="markdown" key={i}>
             <Markdown components={markdownComponents}>{block.text}</Markdown>

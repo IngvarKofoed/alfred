@@ -1,27 +1,30 @@
 import { randomUUID } from 'node:crypto';
-import { createUIMessageStream, type ModelMessage, pipeUIMessageStreamToResponse, type UIMessage, type UIMessageStreamWriter } from 'ai';
+import { createUIMessageStream, pipeUIMessageStreamToResponse } from 'ai';
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import type { Activity, ChatDataTypes, StoredPart } from './activity.js';
-import { activeHistory, chooseCutoff, compact, type CompactResult, latestCompaction, needsCompaction, taskTitles } from './compaction.js';
+import { approvalJson, cancelChatPaused, chatBlocked, decide, listApprovals, pendingApprovalsSql, setApprovalLog, settleResumes } from './approvals.js';
+import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
+import { compact } from './compaction.js';
 import { chatCostToday, taskCostToday } from './cost.js';
 import { db } from './db/client.js';
 import { agents, compactions, messages, type Agent, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
-import { isNotice, toModelMessages } from './history.js';
-import { historyTools } from './historySearch.js';
-import { deleteFile, ensureMemoryFile, listEvents, listFiles, memoryPrompt, memoryTool, putFile, WEB_WRITE_BLOCK } from './memory.js';
-import { availableProviders, contextWindowFor, ModelSelectionError, resolveModel, taskSupport } from './llm.js';
+import { isNotice } from './history.js';
+import { deleteFile, ensureMemoryFile, listEvents, listFiles, putFile } from './memory.js';
+import { availableProviders, ModelSelectionError, resolveModel, taskSupport } from './llm.js';
 import { deleteSubscription, pushPublicKey, saveSubscription } from './notify.js';
-import { answerError, errorText, mergeTools, runAnswer } from './runner.js';
+import { errorText } from './runner.js';
+import { checkToolRisk, toolList } from './risk.js';
 import { resumeTime } from './schedule.js';
 import { createScheduler } from './scheduler.js';
-import { chatTaskTools, openTasks, tasksPrompt } from './taskTools.js';
-import { canMixTools, toolsFor } from './tools.js';
 
 const app = Fastify({ logger: true });
 
-const scheduler = createScheduler({ log: (err, msg) => app.log.error({ err }, msg) });
+const appLog = (err: unknown, msg: string) => app.log.error({ err }, msg);
+const scheduler = createScheduler({ log: appLog });
+// stopTask now also closes a run waiting for approval (database work), so it can reject.
+configureChat({ stopRun: (id) => void scheduler.stopTask(id).catch((err) => appLog(err, 'stopping a task run failed')), log: appLog });
+setApprovalLog(appLog);
 
 const agentInput = z.object({
   name: z.string().trim().min(1).max(100),
@@ -31,6 +34,8 @@ const agentInput = z.object({
   level: z.string().min(1).default('default'),
   webAccess: z.boolean().default(true),
   dailyBudgetUsd: z.coerce.number().min(0).max(1000).default(10),
+  /** Tools raised above their default level; stricter only (docs/specs/2026-12-22-tool-risk-and-approvals.md). */
+  toolRisk: z.record(z.string(), z.string()).default({}),
 });
 
 /** Like agentInput, but without defaults: a field left out of a PATCH must stay unchanged. */
@@ -40,13 +45,18 @@ const agentPatch = agentInput
     level: z.string().min(1),
     webAccess: z.boolean(),
     dailyBudgetUsd: z.coerce.number().min(0).max(1000),
+    toolRisk: z.record(z.string(), z.string()),
   })
   .partial();
 
-/** Generations in progress, by agent id. One at a time per agent keeps the history in order. */
-const running = new Map<string, AbortController>();
+/** The overrides as stored, or throws a 400 when one would lower a level or names an unknown tool. */
+function toolRiskOf(map: Record<string, string>): Agent['toolRisk'] {
+  const error = checkToolRisk(map);
+  if (error) throw new BadRequest(error);
+  return map as Agent['toolRisk'];
+}
 
-type ChatUIMessage = UIMessage<Record<string, unknown>, ChatDataTypes>;
+class BadRequest extends Error {}
 
 const chatInput = z.object({
   id: z.string().min(1).max(100),
@@ -69,7 +79,7 @@ function checkSelection(provider: string, model: string, level: string): string 
 }
 
 app.setErrorHandler((err, _req, reply) => {
-  if (err instanceof ModelSelectionError) return badRequest(reply, err.message);
+  if (err instanceof ModelSelectionError || err instanceof BadRequest) return badRequest(reply, err.message);
   if (err instanceof z.ZodError) return badRequest(reply, z.prettifyError(err));
   // Fastify's own client errors (malformed JSON, body too large, ...) keep their status.
   const status = (err as { statusCode?: unknown }).statusCode;
@@ -90,17 +100,22 @@ const lastMessageAt = sql<Date | string | null>`(select max(m.created_at) from m
 /** Agents with the time of their newest message, for the sidebar's unread dot. */
 app.get('/api/agents', async () => {
   const rows = await db
-    .select({ ...getTableColumns(agents), lastMessageAt })
+    .select({ ...getTableColumns(agents), lastMessageAt, pendingApprovals: pendingApprovalsSql })
     .from(agents)
     .orderBy(asc(agents.createdAt));
   // A raw subquery comes back as a string; send ISO like the other timestamps.
-  return rows.map((r) => ({ ...r, lastMessageAt: r.lastMessageAt ? new Date(r.lastMessageAt).toISOString() : null }));
+  return rows.map((r) => ({
+    ...r,
+    lastMessageAt: r.lastMessageAt ? new Date(r.lastMessageAt).toISOString() : null,
+    pendingApprovals: Number(r.pendingApprovals ?? 0),
+  }));
 });
 
 app.post('/api/agents', async (req, reply) => {
   const input = agentInput.parse(req.body);
   const level = checkSelection(input.provider, input.model, input.level);
-  const [agent] = await db.insert(agents).values({ ...input, level }).returning();
+  const toolRisk = toolRiskOf(input.toolRisk);
+  const [agent] = await db.insert(agents).values({ ...input, level, toolRisk }).returning();
   await ensureMemoryFile(agent!.id);
   return reply.code(201).send(agent);
 });
@@ -116,9 +131,11 @@ app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req, reply) => {
   const patch = agentPatch.parse(req.body);
   const merged = { ...agent, ...patch };
   const level = checkSelection(merged.provider, merged.model, merged.level);
+  const { toolRisk: riskInput, ...rest } = patch;
+  const toolRisk = riskInput === undefined ? undefined : toolRiskOf(riskInput);
   const [updated] = await db
     .update(agents)
-    .set({ ...patch, level, updatedAt: new Date() })
+    .set({ ...rest, level, ...(toolRisk ? { toolRisk } : {}), updatedAt: new Date() })
     .where(eq(agents.id, agent.id))
     .returning();
   return updated;
@@ -150,24 +167,14 @@ app.get<{ Params: { id: string } }>('/api/agents/:id/messages', async (req, repl
   return rows.map((m) => ({ ...m, system: isNotice(m) }));
 });
 
-/** Whether the agent's model gets the memory and search_history tools (not when it can't mix tools). */
-function hasMemoryTools(agent: Pick<Agent, 'provider' | 'model'>): boolean {
-  return canMixTools(agent.provider, agent.model);
-}
-
-/** The chat system prompt after the preamble and instructions: memory, then tasks. */
-async function chatSystem(agent: Agent): Promise<string> {
-  return [
-    await memoryPrompt(agent.id, hasMemoryTools(agent) ? 'write' : 'none'),
-    tasksPrompt(await openTasks(agent.id), taskSupport(agent.provider, agent.model)),
-  ].join('\n\n');
-}
-
 /**
  * Sends one user message to the agent and streams the answer as an AI SDK UI message stream.
  * The client sends only the new message; the history is loaded from the database. When the
  * prompt would pass the compaction trigger, the conversation is compacted first, shown as a
  * `compact` activity row before the answer (docs/specs/2026-12-22-memory-and-compaction.md).
+ * A chat answer paused for approval is cancelled by the new message, unless all its approvals
+ * are already decided: then it's about to continue, and the message gets 409
+ * (docs/specs/2026-12-22-tool-risk-and-approvals.md).
  */
 app.post<{ Params: { id: string } }>('/api/agents/:id/chat', async (req, reply) => {
   const agent = await findAgent(req.params.id);
@@ -184,6 +191,17 @@ app.post<{ Params: { id: string } }>('/api/agents/:id/chat', async (req, reply) 
   running.set(agent.id, controller);
 
   try {
+    const blocked = await chatBlocked(agent.id);
+    if (blocked) {
+      running.delete(agent.id);
+      return reply.code(409).send({ error: blocked });
+    }
+    const [exists] = await db.select({ id: messages.id }).from(messages).where(eq(messages.id, input.id));
+    if (exists) {
+      running.delete(agent.id);
+      return reply.code(409).send({ error: 'A message with this id already exists.' });
+    }
+    await cancelChatPaused(agent.id);
     const [saved] = await db
       .insert(messages)
       .values({ id: input.id, agentId: agent.id, role: 'user', content: input.text })
@@ -201,145 +219,11 @@ app.post<{ Params: { id: string } }>('/api/agents/:id/chat', async (req, reply) 
   const assistantId = randomUUID();
   const log = (err: unknown, msg: string) => req.log.error({ err }, msg);
 
-  const save = async (values: Partial<typeof messages.$inferInsert>) => {
-    try {
-      await db.insert(messages).values({ id: assistantId, agentId: agent.id, role: 'assistant', content: '', ...produced, ...values });
-    } catch (err) {
-      log(err, 'saving the answer failed');
-    }
-  };
-
-  const answer = async (writer: UIMessageStreamWriter<ChatUIMessage>) => {
-    writer.write({ type: 'start', messageId: assistantId, messageMetadata: produced });
-    const prefix: StoredPart[] = [];
-
-    let latest = await latestCompaction(agent.id);
-    let history = await activeHistory(agent.id, latest);
-    const titles = await taskTitles(agent.id);
-    let system = await chatSystem(agent);
-
-    // What a compaction that wrote no row spent; it goes on the answer, so it still counts as chat cost.
-    let compactCost: number | null = null;
-
-    // Only when something would be summarized: a big system prompt alone isn't fixed by compacting.
-    const contextWindow = contextWindowFor(agent.provider, agent.model);
-    if (
-      needsCompaction(agent, history, latest, titles, system.length + agent.instructions.length) &&
-      chooseCutoff(history, contextWindow, 'auto', titles)
-    ) {
-      const part: { type: 'data-activity'; id: string; data: Activity } = {
-        type: 'data-activity',
-        id: `compact-${assistantId}`,
-        data: { kind: 'compact', state: 'running' },
-      };
-      prefix.push(part);
-      writer.write({ ...part });
-      let r: CompactResult;
-      try {
-        r = await compact(agent, { mode: 'auto', signal: controller.signal, pendingId: input.id, messageId: assistantId, log });
-      } catch (err) {
-        // E.g. a database error: the answer still proceeds uncompacted.
-        log(err, 'compaction failed');
-        r = controller.signal.aborted ? { status: 'stopped', cost: null } : { status: 'error', error: errorText(err), cost: null };
-      }
-      if (r.status === 'error' || r.status === 'stopped') compactCost = r.cost;
-      if (r.status === 'done') {
-        part.data = { kind: 'compact', state: 'done', summaryId: r.compaction.id, ...(r.compaction.saved ? { saved: r.compaction.saved } : {}) };
-        latest = r.compaction;
-        history = await activeHistory(agent.id, latest);
-        system = await chatSystem(agent); // the flush may have changed memory
-      } else if (r.status === 'nothing') {
-        part.data = { kind: 'compact', state: 'error', error: 'There is too little conversation to summarize.' };
-      } else if (r.status === 'error') {
-        part.data = { kind: 'compact', state: 'error', error: r.error };
-      } else {
-        part.data = { kind: 'compact', state: 'error', error: 'Stopped.' };
-      }
-      writer.write({ ...part });
-      if (r.status === 'stopped') {
-        // Stop during compaction: no compaction row, and the answer doesn't start.
-        writer.write({ type: 'finish', messageMetadata: { ...produced, error: 'Stopped.' } });
-        await save({ parts: prefix, error: 'Stopped.', cost: compactCost });
-        return;
-      }
-    }
-
-    const modelMessages: ModelMessage[] = toModelMessages(history, titles, latest && { summary: latest.summary, throughCreatedAt: latest.throughCreatedAt });
-    const support = taskSupport(agent.provider, agent.model);
-    const untrusted = { seen: false };
-    const tools = mergeTools(
-      toolsFor(agent),
-      support.ok ? chatTaskTools(agent, { stopRun: (id) => void scheduler.stopTask(id) }) : undefined,
-      hasMemoryTools(agent)
-        ? memoryTool(agent.id, {
-            source: 'chat',
-            messageId: assistantId,
-            writeBlock: () => (untrusted.seen ? WEB_WRITE_BLOCK : undefined),
-          })
-        : undefined,
-      hasMemoryTools(agent) ? historyTools(agent.id) : undefined,
-    );
-
-    const { result, outcome } = runAnswer({
-      agent,
-      system,
-      messages: modelMessages,
-      tools,
-      signal: controller.signal,
-      untrusted,
-      onPart: (part) => writer.write({ ...part }),
-      log,
-    });
-    let streamError: string | null = null;
-    const [, o] = await Promise.all([
-      (async () => {
-        try {
-          for await (const chunk of result.toUIMessageStream<ChatUIMessage>({
-            sendStart: false, // sent above, before any compaction row
-            sendReasoning: true,
-            sendSources: false, // the backend sends its own, filtered list at the end
-            sendFinish: false,
-            onError: errorText,
-          })) {
-            writer.write(chunk);
-          }
-        } catch (err) {
-          log(err, 'generation failed');
-          streamError = errorText(err);
-        }
-      })(),
-      outcome,
-    ]);
-    const error = answerError({ ...o, error: o.error ?? streamError });
-    if (o.sources.length) writer.write({ type: 'data-sources', id: 'sources', data: { sources: o.sources } });
-    writer.write({
-      type: 'finish',
-      messageMetadata: {
-        ...produced,
-        inputTokens: o.inputTokens,
-        outputTokens: o.outputTokens,
-        ...(error ? { error } : {}),
-      },
-    });
-
-    await save({
-      content: o.text,
-      reasoning: o.reasoning || null,
-      parts: [...prefix, ...o.parts],
-      sources: o.sources.length ? o.sources : null,
-      inputTokens: o.inputTokens ?? null,
-      outputTokens: o.outputTokens ?? null,
-      contextTokens: error ? null : (o.contextTokens ?? null),
-      cost: o.cost === null && compactCost === null ? null : Math.round(((o.cost ?? 0) + (compactCost ?? 0)) * 1_000_000) / 1_000_000,
-      error,
-    });
-  };
-
   const stream = createUIMessageStream<ChatUIMessage>({
     onError: errorText,
     execute: async ({ writer }) => {
       try {
-        await answer(writer);
+        await chatAnswer(agent, { userMessageId: input.id, assistantId, controller, writer, log, produced });
       } finally {
         running.delete(agent.id);
       }
@@ -541,6 +425,29 @@ app.delete<{ Params: { id: string } }>('/api/tasks/:id', async (req, reply) => {
 });
 
 // ---------------------------------------------------------------------------
+// Tool risk and approvals (docs/specs/2026-12-22-tool-risk-and-approvals.md)
+
+app.get('/api/tools', async () => toolList());
+
+app.get<{ Querystring: { status?: string } }>('/api/approvals', async (req, reply) => {
+  const which = req.query.status ?? 'pending';
+  if (which !== 'pending' && which !== 'recent') return badRequest(reply, 'status must be "pending" or "recent".');
+  return listApprovals(which);
+});
+
+const decisionInput = z.object({ approved: z.boolean(), reason: z.string().max(2_000).optional() });
+
+/** Approve or reject. 202: the answer continues in the background once all its approvals are decided. */
+app.post<{ Params: { id: string } }>('/api/approvals/:id', async (req, reply) => {
+  const { approved, reason } = decisionInput.parse(req.body);
+  const r = await decide(req.params.id, approved, approved ? null : reason);
+  if (!r.ok) return reply.code(r.code).send({ error: r.error });
+  const [agent] = await db.select({ name: agents.name }).from(agents).where(eq(agents.id, r.approval.agentId));
+  const [task] = r.approval.taskId ? await db.select({ title: tasks.title }).from(tasks).where(eq(tasks.id, r.approval.taskId)) : [];
+  return reply.code(202).send({ approval: approvalJson(r.approval, agent?.name ?? '', task?.title ?? null) });
+});
+
+// ---------------------------------------------------------------------------
 // Web Push
 
 app.get('/api/push/key', async () => ({ publicKey: await pushPublicKey() }));
@@ -574,8 +481,10 @@ async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   app.log.info(`${signal}: stopping`);
+  chatShutdown.stopping = true;
   for (const c of running.values()) c.abort();
   await scheduler.stop();
+  await Promise.race([settleResumes(), new Promise((r) => setTimeout(r, 5_000).unref())]);
   await app.close();
   process.exit(0);
 }

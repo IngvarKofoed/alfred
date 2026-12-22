@@ -24,6 +24,7 @@ type Props = {
 
 const RUN_LABELS: Record<RunStatus, string> = {
   running: 'running',
+  awaiting_approval: 'waiting for approval',
   done: 'done',
   failed: 'failed',
   stopped: 'stopped',
@@ -31,7 +32,8 @@ const RUN_LABELS: Record<RunStatus, string> = {
 };
 
 export function Tasks({ list, error, model, reload }: Props) {
-  const running = list?.tasks.some((t) => t.lastRun?.status === 'running');
+  // A run waiting for approval can be decided elsewhere, so it is watched like a running one.
+  const running = list?.tasks.some((t) => t.lastRun?.status === 'running' || t.lastRun?.status === 'awaiting_approval');
 
   // Runs aren't streamed, so check more often while one is in progress.
   useEffect(() => {
@@ -83,6 +85,7 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
   const current = task.status === 'active' || task.status === 'paused';
   const last = task.lastRun;
   const running = last?.status === 'running';
+  const waiting = last?.status === 'awaiting_approval';
   const canRun = current || (task.status === 'failed' && task.schedule.type === 'once');
 
   const act = async (action: () => Promise<unknown>) => {
@@ -114,7 +117,13 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
           <span title={dateTime(task.nextRunAt)}>Next run {relative(task.nextRunAt)}</span>
         )}
         <span title={last ? dateTime(last.startedAt) : undefined}>
-          {last ? `Last run ${RUN_LABELS[last.status]}, ${relative(last.startedAt, true)}` : 'Not run yet'}
+          {waiting ? (
+            <a href="#/approvals">Waiting for approval</a>
+          ) : last ? (
+            `Last run ${RUN_LABELS[last.status]}, ${relative(last.startedAt, true)}`
+          ) : (
+            'Not run yet'
+          )}
         </span>
       </div>
       {task.status === 'failed' && last?.error && <p className="error">{last.error}</p>}
@@ -134,7 +143,7 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
           </button>
         )}
         {canRun && (
-          <button type="button" disabled={busy || running} onClick={() => act(() => api.runTask(task.id))}>
+          <button type="button" disabled={busy || running || waiting} onClick={() => act(() => api.runTask(task.id))}>
             Run now
           </button>
         )}
@@ -163,12 +172,12 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
         </button>
       </div>
 
-      {open && <Runs task={task} />}
+      {open && <Runs task={task} reload={reload} />}
     </section>
   );
 }
 
-function Runs({ task }: { task: Task }) {
+function Runs({ task, reload }: { task: Task; reload: () => Promise<void> }) {
   const [runs, setRuns] = useState<TaskRun[]>();
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -213,7 +222,7 @@ function Runs({ task }: { task: Task }) {
       {!runs && !error && <p className="empty">Loading…</p>}
       {runs?.length === 0 && <p className="empty">No runs yet.</p>}
       {runs?.map((run) => (
-        <Run key={run.id} run={run} />
+        <Run key={run.id} run={run} reload={reload} />
       ))}
       {more && (
         <button type="button" onClick={loadMore} disabled={loading}>
@@ -224,17 +233,21 @@ function Runs({ task }: { task: Task }) {
   );
 }
 
-function Run({ run }: { run: TaskRun }) {
+function Run({ run, reload }: { run: TaskRun; reload: () => Promise<void> }) {
   const parts: ChatMessage['parts'] = run.parts ?? (run.content ? [{ type: 'text', text: run.content }] : []);
   return (
     <article className="run">
       <div className="run-head">
         <span>{dateTime(run.startedAt)}</span>
-        <span className={run.status === 'failed' ? 'activity-error' : undefined}>{RUN_LABELS[run.status]}</span>
+        {run.status === 'awaiting_approval' ? (
+          <a href="#/approvals">Waiting for approval</a>
+        ) : (
+          <span className={run.status === 'failed' ? 'activity-error' : undefined}>{RUN_LABELS[run.status]}</span>
+        )}
         {run.cost != null && <span>{money(run.cost)}</span>}
         {run.notifications > 0 && <span className="badge badge-active">notified</span>}
       </div>
-      <AnswerParts parts={parts} live={run.status === 'running'} />
+      <AnswerParts parts={parts} live={run.status === 'running'} onDecided={() => void reload()} />
       {run.error && <p className="error">{run.error}</p>}
     </article>
   );

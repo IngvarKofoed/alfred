@@ -122,6 +122,9 @@ export function availableProviders(): ProviderOption[] {
 
 export class ModelSelectionError extends Error {}
 
+/** Tests only: the model to use instead of the provider's. The key check still applies. */
+export const modelOverride: { fn?: (provider: ProviderId, modelId: string) => LanguageModel } = {};
+
 /** Resolves an agent's provider/model/level to SDK call settings, or throws ModelSelectionError. */
 export function resolveModel(
   provider: string,
@@ -135,7 +138,7 @@ export function resolveModel(
   const levels = levelsFor(provider, modelId);
   const effective = (levels as string[]).includes(level) ? (level as Level) : 'default';
   return {
-    model: providers[provider].model(modelId),
+    model: modelOverride.fn?.(provider, modelId) ?? providers[provider].model(modelId),
     reasoning: effective === 'default' ? 'provider-default' : effective,
     level: effective,
   };

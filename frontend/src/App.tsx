@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AgentSettings } from './AgentSettings';
+import { Approvals } from './Approvals';
 import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
 import { Chat } from './Chat';
 import { EnableNotifications } from './EnableNotifications';
@@ -9,11 +10,12 @@ import { Tasks } from './Tasks';
 import { useTasks } from './tasks';
 import { isUnread, markOpened } from './unread';
 
-type Route = { view: 'home' } | { view: 'new' } | { view: 'chat' | 'settings' | 'tasks' | 'memory'; id: string };
+type Route = { view: 'home' } | { view: 'new' } | { view: 'approvals' } | { view: 'chat' | 'settings' | 'tasks' | 'memory'; id: string };
 
 function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
   if (parts[0] === 'new') return { view: 'new' };
+  if (parts[0] === 'approvals') return { view: 'approvals' };
   if (parts[0] === 'a' && parts[1]) {
     const view = parts[2] === 'settings' || parts[2] === 'tasks' || parts[2] === 'memory' ? parts[2] : 'chat';
     return { view, id: parts[1] };
@@ -82,6 +84,7 @@ export function App() {
 
   const activeTasks = tasks.list?.tasks.filter((t) => t.status === 'active').length;
   const showMain = route.view !== 'home';
+  const pendingApprovals = agents.reduce((sum, a) => sum + (a.pendingApprovals ?? 0), 0);
 
   return (
     <div className={showMain ? 'layout show-main' : 'layout'}>
@@ -95,6 +98,14 @@ export function App() {
           </button>
         </header>
         <nav>
+          <a href="#/approvals" className={route.view === 'approvals' ? 'active approvals-link' : 'approvals-link'}>
+            Approvals
+            {pendingApprovals > 0 && (
+              <span className="count pending-count" aria-label={`${pendingApprovals} pending`}>
+                {pendingApprovals}
+              </span>
+            )}
+          </a>
           {agents.length === 0 && <p className="empty">No agents yet.</p>}
           {agents.map((a) => (
             <a key={a.id} href={`#/a/${a.id}`} className={current?.id === a.id ? 'active' : undefined}>
@@ -111,6 +122,18 @@ export function App() {
 
       <main>
         {route.view === 'home' && <div className="center empty">Choose an agent or create a new one.</div>}
+
+        {route.view === 'approvals' && (
+          <>
+            <div className="main-header">
+              <a href="#/" className="back" aria-label="Back to agents">
+                ‹
+              </a>
+              <h2>Approvals</h2>
+            </div>
+            <Approvals onRefresh={reloadAgents} />
+          </>
+        )}
 
         {route.view === 'new' && (
           <>
