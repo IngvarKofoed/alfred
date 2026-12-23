@@ -233,3 +233,10 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .usage-table .tokens-col { display: none; }
   .usage-table .sub { display: block; }
 }
+
+/* iOS zooms in on any focused field under 16px, and the root font is 15px.
+   On touch devices, fields are 16px. !important so more specific field rules
+   (.picker-compact select, .memory-editor textarea, ...) can't undercut it. */
+@media (pointer: coarse) {
+  input, select, textarea { font-size: 16px !important; }
+}
