@@ -64,10 +64,10 @@ const fakeConnector: Connector = {
   description: 'A connector for tests.',
   untrusted: true,
   private: true,
-  async connect(credentials) {
+  async connect(settings, credentials) {
     if (credentials.token === 'bad') throw new ConnectorError('auth', 'Login refused.');
     if (credentials.token === 'down') throw new ConnectorError('unreachable', 'Fake can\'t be reached right now.');
-    return { account: credentials.user ?? 'me@example.com' };
+    return { account: typeof settings.user === 'string' ? settings.user : 'me@example.com' };
   },
   async resources() {
     return [
@@ -185,7 +185,7 @@ async function makeAgent(extra: Partial<Agent> = {}) {
 /** An agent connected to the fake service, with r1 allowed. */
 async function connected(extra: Partial<Agent> = {}) {
   const agent = await makeAgent(extra);
-  await conn.connect(agent.id, fakeConnector, { token: 't', user: 'me@example.com' });
+  await conn.connect(agent.id, fakeConnector, { settings: { user: 'me@example.com' }, credentials: { token: 't' } });
   await conn.setConfig(agent.id, fakeConnector, { allowed: ['r1'] });
   return agent;
 }
@@ -254,8 +254,16 @@ describe('registry and storage', () => {
 
   test('connect stores encrypted credentials; a failed login changes nothing; reconnect keeps ticks that still exist', async () => {
     const agent = await makeAgent();
-    const r = await conn.connect(agent.id, fakeConnector, { token: 'secret-token', user: 'a@x' });
-    assert.deepEqual(r.connection, { kind: 'fake', account: 'a@x', status: 'ok', error: null, config: { allowed: [] }, verifiedAt: r.connection.verifiedAt });
+    const r = await conn.connect(agent.id, fakeConnector, { settings: { user: 'a@x' }, credentials: { token: 'secret-token' } });
+    assert.deepEqual(r.connection, {
+      kind: 'fake',
+      account: 'a@x',
+      settings: { user: 'a@x' },
+      status: 'ok',
+      error: null,
+      config: { allowed: [] },
+      verifiedAt: r.connection.verifiedAt,
+    });
     assert.equal(r.resources.length, 2);
     const row = (await connRow(agent.id))!;
     assert.match(row.credentials, /^v1:/);
@@ -264,14 +272,70 @@ describe('registry and storage', () => {
 
     await conn.setConfig(agent.id, fakeConnector, { allowed: ['r1', 'r2'] });
     await assert.rejects(conn.setConfig(agent.id, fakeConnector, { allowed: ['nope'] }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 400);
-    await assert.rejects(conn.connect(agent.id, fakeConnector, { token: 'bad' }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 400);
-    await assert.rejects(conn.connect(agent.id, fakeConnector, { token: 'down' }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 502);
+    await assert.rejects(conn.connect(agent.id, fakeConnector, { settings: {}, credentials: { token: 'bad' } }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 400);
+    await assert.rejects(conn.connect(agent.id, fakeConnector, { settings: {}, credentials: { token: 'down' } }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 502);
     assert.equal((await connRow(agent.id))!.credentials, row.credentials);
-    await conn.connect(agent.id, fakeConnector, { token: 'new', user: 'a@x' });
+    await conn.connect(agent.id, fakeConnector, { settings: { user: 'a@x' }, credentials: { token: 'new' } });
     assert.deepEqual((await connRow(agent.id))!.config, { allowed: ['r1', 'r2'] });
     await conn.removeConnection(agent.id, 'fake');
     assert.equal(await connRow(agent.id), undefined);
     await assert.rejects(conn.resourcesOf(agent.id, fakeConnector), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 404);
+  });
+
+  test('PUT merge: a missing part keeps the stored one; another account resets the config', async () => {
+    const agent = await makeAgent();
+    await assert.rejects(conn.connect(agent.id, fakeConnector, { credentials: { token: 't' } }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 400);
+    await assert.rejects(conn.connect(agent.id, fakeConnector, { settings: { user: 'a@x' } }), (e: InstanceType<typeof conn.ConnectionApiError>) => e.code === 400);
+    await conn.connect(agent.id, fakeConnector, { settings: { user: 'a@x', extra: 1 }, credentials: { token: 'first' } });
+    await conn.setConfig(agent.id, fakeConnector, { allowed: ['r1'] });
+    const seen: { settings: unknown; credentials: unknown }[] = [];
+    const spy = { ...fakeConnector, connect: async (settings: Record<string, unknown>, credentials: Record<string, string>) => {
+      seen.push({ settings, credentials });
+      return fakeConnector.connect(settings, credentials);
+    } } as Connector;
+    // A password-only reconnect keeps the settings, and re-tests the login with them.
+    const r1 = await conn.connect(agent.id, spy, { credentials: { token: 'second' } });
+    assert.deepEqual(seen.at(-1), { settings: { user: 'a@x', extra: 1 }, credentials: { token: 'second' } });
+    assert.deepEqual(r1.connection.config, { allowed: ['r1'] });
+    // A settings-only edit re-tests with the stored password.
+    await conn.connect(agent.id, spy, { settings: { user: 'a@x', extra: 2 } });
+    assert.deepEqual(seen.at(-1), { settings: { user: 'a@x', extra: 2 }, credentials: { token: 'second' } });
+    const row = (await connRow(agent.id))!;
+    assert.deepEqual(row.settings, { user: 'a@x', extra: 2 });
+    assert.deepEqual(JSON.parse((await import('./secrets.js')).decrypt(row.credentials)), { token: 'second' });
+    // A failed settings edit changes nothing.
+    await assert.rejects(conn.connect(agent.id, spy, { settings: { user: 'a@x' }, credentials: { token: 'bad' } }));
+    assert.deepEqual((await connRow(agent.id))!.settings, { user: 'a@x', extra: 2 });
+    // Another account starts from the defaults: ticks never carry over.
+    const r2 = await conn.connect(agent.id, spy, { settings: { user: 'b@x' } });
+    assert.equal(r2.connection.account, 'b@x');
+    assert.deepEqual(r2.connection.config, { allowed: [] });
+  });
+
+  test('startup split: iCloud credentials holding the Apple ID move it into settings, once', async () => {
+    const { encrypt, decrypt } = await import('./secrets.js');
+    const agent = await makeAgent();
+    const [legacy] = await db
+      .insert(connections)
+      .values({ agentId: agent.id, kind: 'icloud_calendar', account: 'me@icloud.com', credentials: encrypt(JSON.stringify({ username: 'me@icloud.com', password: 'abcd-efgh' })), config: { calendars: [] } })
+      .returning();
+    assert.deepEqual(legacy!.settings, {});
+    // A row whose credentials can't be decrypted gets its Apple ID from the account.
+    const other = await makeAgent();
+    await db.insert(connections).values({ agentId: other.id, kind: 'icloud_calendar', account: 'x@icloud.com', credentials: 'v1:garbage:x:y', config: { calendars: [] } });
+    assert.equal(await conn.splitStoredConnections(), 2);
+    const row = (await db.select().from(connections).where(eq(connections.id, legacy!.id)))[0]!;
+    assert.deepEqual(row.settings, { username: 'me@icloud.com' });
+    assert.deepEqual(JSON.parse(decrypt(row.credentials)), { password: 'abcd-efgh' });
+    const [listed] = await conn.listConnections(agent.id);
+    assert.deepEqual(listed!.settings, { username: 'me@icloud.com' });
+    const broken = (await db.select().from(connections).where(eq(connections.agentId, other.id)))[0]!;
+    assert.deepEqual(broken.settings, { username: 'x@icloud.com' });
+    assert.equal(broken.credentials, 'v1:garbage:x:y');
+    // Idempotent: a second run changes nothing.
+    assert.equal(await conn.splitStoredConnections(), 0);
+    assert.equal((await db.select().from(connections).where(eq(connections.id, legacy!.id)))[0]!.credentials, row.credentials);
+    await db.delete(connections).where(eq(connections.kind, 'icloud_calendar'));
   });
 
   test('a lost key shows the connection as reconnect, without crashing', async () => {
@@ -297,7 +361,7 @@ describe('registry and storage', () => {
 
   test('no tools without a usable config; the preamble names untrusted and private content', async () => {
     const agent = await makeAgent();
-    await conn.connect(agent.id, fakeConnector, { token: 't' });
+    await conn.connect(agent.id, fakeConnector, { settings: {}, credentials: { token: 't' } });
     queue = [say('hi')];
     await send(agent, 'hello');
     assert.ok(!toolNames(calls[0]).includes('fake_read'));
@@ -377,7 +441,7 @@ describe('the gate', () => {
       queue = [calling(callTool('fake_write', { text: 'x' }))];
       const id = await send(agent, 'write x');
       if (change === 'removed') await conn.removeConnection(agent.id, 'fake');
-      else await conn.connect(agent.id, fakeConnector, { token: 't', user: 'someone-else@example.com' });
+      else await conn.connect(agent.id, fakeConnector, { settings: { user: 'someone-else@example.com' }, credentials: { token: 't' } });
       queue = [say('The connection changed.')];
       await ap.decide((await approvalsOf(id))[0]!.id, true);
       await ap.settleResumes();
@@ -534,6 +598,50 @@ describe('untrusted and private results', () => {
   });
 });
 
+describe('settings changes', () => {
+  test('changed settings cancel waiting approvals of the connector\'s tools (chat and task runs); a password-only reconnect doesn\'t', async () => {
+    const s = createScheduler({ log: () => {} });
+    const agent = await connected();
+    queue = [calling(callTool('fake_write', { text: 'from chat' }))];
+    const chatId = await send(agent, 'write');
+    assert.equal((await message(chatId)).status, 'awaiting_approval');
+    const [task] = await db
+      .insert(tasks)
+      .values({ agentId: agent.id, title: 'Writer', instructions: 'Write.', schedule: { type: 'cron', expr: '0 7 * * *' }, scheduleText: 'daily at 07:00', nextRunAt: new Date(Date.now() + 3_600_000) })
+      .returning();
+    queue = [calling(callTool('fake_write', { text: 'from task' }))];
+    await s.runNow(task!.id);
+    const runOf = async () => (await db.select().from(taskRuns).where(eq(taskRuns.taskId, task!.id)))[0];
+    await until(async () => (await runOf())?.status === 'awaiting_approval', 'the run to pause');
+    const pending = async () => (await db.select().from(approvals).where(and(eq(approvals.agentId, agent.id), eq(approvals.status, 'pending')))).length;
+    assert.equal(await pending(), 2);
+
+    const onSettingsChanged = () => ap.cancelPendingForTools(agent.id, Object.keys(fakeConnector.risk), ap.SETTINGS_CHANGED_REASON, s.stopPausedRun);
+    // Same settings (keys in another order), new password: nothing is cancelled.
+    let fired = 0;
+    await conn.connect(agent.id, fakeConnector, { credentials: { token: 'new' } }, { onSettingsChanged: async () => fired++ });
+    await conn.connect(agent.id, fakeConnector, { settings: { user: 'me@example.com' }, credentials: { token: 'newer' } }, { onSettingsChanged: async () => fired++ });
+    assert.equal(fired, 0);
+    assert.equal(await pending(), 2);
+    // A failed edit cancels nothing either.
+    await assert.rejects(conn.connect(agent.id, fakeConnector, { settings: { user: 'me@example.com', x: 1 }, credentials: { token: 'bad' } }, { onSettingsChanged }));
+    assert.equal(await pending(), 2);
+
+    // Changed settings (same account, so the config stays): both close.
+    await conn.connect(agent.id, fakeConnector, { settings: { user: 'me@example.com', from: 'other@example.com' } }, { onSettingsChanged });
+    assert.equal(await pending(), 0);
+    const all = await db.select().from(approvals).where(eq(approvals.agentId, agent.id));
+    assert.deepEqual(all.map((a) => [a.status, a.reason]), [['cancelled', 'connection settings changed'], ['cancelled', 'connection settings changed']]);
+    const m = await message(chatId);
+    assert.equal(m.status, 'done');
+    assert.match(m.content, /fake_write was cancelled/);
+    assert.equal((await runOf())!.status, 'stopped');
+    assert.equal((await db.select().from(pausedAnswers).where(eq(pausedAnswers.agentId, agent.id))).length, 0);
+    assert.deepEqual(fake.writes, []);
+    await s.stop();
+  });
+});
+
 describe('task lock', () => {
   test('unlock clears the flag and starts a fresh history: the next run sees nothing from before', async () => {
     const s = createScheduler({ log: () => {} });
@@ -607,7 +715,7 @@ describe('broken connections', () => {
 
     // Reconnecting sets ok.
     fake.fail = undefined;
-    await conn.connect(agent.id, fakeConnector, { token: 't', user: 'me@example.com' });
+    await conn.connect(agent.id, fakeConnector, { settings: { user: 'me@example.com' }, credentials: { token: 't' } });
     row = (await connRow(agent.id))!;
     assert.equal(row.status, 'ok');
     assert.deepEqual(row.config, { allowed: ['r1'] });

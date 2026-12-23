@@ -339,6 +339,33 @@ export async function cancelChatPaused(agentId: string, reason = NEW_MESSAGE_REA
   return n;
 }
 
+export const SETTINGS_CHANGED_REASON = 'connection settings changed';
+
+/**
+ * Cancels every answer or task run of the agent that waits on a pending approval of one of these
+ * tools, e.g. a connector's tools after its connection's settings changed, so an approval can't
+ * send something other than its card showed. Chat answers close like a new-message cancel; task
+ * runs go through `stopTaskRun`, which closes them as stopped. Returns how many were closed.
+ */
+export async function cancelPendingForTools(
+  agentId: string,
+  toolNames: string[],
+  reason: string,
+  stopTaskRun: (paused: PausedAnswer, reason: string) => Promise<void>,
+): Promise<number> {
+  if (!toolNames.length) return 0;
+  const rows = await db
+    .selectDistinct({ p: pausedAnswers })
+    .from(pausedAnswers)
+    .innerJoin(approvals, eq(approvals.pausedAnswerId, pausedAnswers.id))
+    .where(and(eq(pausedAnswers.agentId, agentId), eq(approvals.status, 'pending'), inArray(approvals.toolName, toolNames)));
+  for (const { p } of rows) {
+    if (p.kind === 'task') await stopTaskRun(p, reason);
+    else await cancelPaused(p, reason);
+  }
+  return rows.length;
+}
+
 /** Why a new chat message must wait: a paused answer whose approvals are all decided hasn't continued yet. */
 export async function chatBlocked(agentId: string): Promise<string | undefined> {
   const [m] = await db

@@ -34,10 +34,11 @@ if (url) process.env.ICLOUD_CALDAV_URL = url;
 const { icloudCalendar, CHANGED, HAS_ATTENDEES, RECURRING_TIME, MAX_EVENTS, clearCalendarCache } = await import('./connectors/icloudCalendar.js');
 const { ConnectorError } = await import('./connectors/types.js');
 type Config = import('./connectors/icloudCalendar.js').CalendarConfig;
-type Ctx = import('./connectors/types.js').ConnectionContext<Config>;
+type Ctx = import('./connectors/types.js').ConnectionContext<Config, { username: string }>;
 
 const auth = { authorization: `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}` };
-const credentials = { username: user, password };
+const settings = { username: user };
+const credentials = { password };
 
 async function dav(method: string, path: string, body?: string, headers: Record<string, string> = {}) {
   const res = await fetch(path.startsWith('http') ? path : `${url}${path}`, { method, body, headers: { ...auth, ...headers } });
@@ -102,17 +103,17 @@ describe('iCloud Calendar against Radicale', { skip: url ? false : 'set RADICALE
   before(async () => {
     personal = await makeCalendar('Personal');
     work = await makeCalendar('Work');
-    ctx = { agentId: 'a', account: user, credentials, config: { calendars: [{ id: personal, read: true, write: true }, { id: work, read: true, write: false }] } };
+    ctx = { agentId: 'a', account: user, settings, credentials, config: { calendars: [{ id: personal, read: true, write: true }, { id: work, read: true, write: false }] } };
   });
 
   test('connect: a wrong password is auth, an unknown server is unreachable; resources list the calendars', async () => {
     clearCalendarCache();
-    assert.deepEqual(await icloudCalendar.connect(credentials), { account: user });
-    await assert.rejects(icloudCalendar.connect({ username: user, password: 'wrong' }), (e) => e instanceof ConnectorError && e.kind === 'auth');
+    assert.deepEqual(await icloudCalendar.connect(settings, credentials), { account: user });
+    await assert.rejects(icloudCalendar.connect(settings, { password: 'wrong' }), (e) => e instanceof ConnectorError && e.kind === 'auth');
     const saved = process.env.ICLOUD_CALDAV_URL;
     process.env.ICLOUD_CALDAV_URL = 'http://127.0.0.1:9';
     try {
-      await assert.rejects(icloudCalendar.connect(credentials), (e) => e instanceof ConnectorError && e.kind === 'unreachable');
+      await assert.rejects(icloudCalendar.connect(settings, credentials), (e) => e instanceof ConnectorError && e.kind === 'unreachable');
     } finally {
       process.env.ICLOUD_CALDAV_URL = saved;
     }
@@ -298,7 +299,7 @@ describe('iCloud Calendar against Radicale', { skip: url ? false : 'set RADICALE
   });
 
   test('a wrong password during a call is auth (the connection layer then asks to reconnect)', async () => {
-    const bad: Ctx = { ...ctx, credentials: { username: user, password: 'wrong' } };
+    const bad: Ctx = { ...ctx, credentials: { password: 'wrong' } };
     await assert.rejects(
       (icloudCalendar.tools(bad).icloud_calendar_list as unknown as { execute: Exec }).execute({}, opts),
       (e) => e instanceof ConnectorError && e.kind === 'auth',

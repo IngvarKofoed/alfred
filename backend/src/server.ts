@@ -4,10 +4,30 @@ import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { parseRange, usageReport } from './usage.js';
-import { approvalJson, cancelChatPaused, chatBlocked, decide, listApprovals, pendingApprovalsSql, setApprovalLog, settleResumes } from './approvals.js';
+import {
+  approvalJson,
+  cancelChatPaused,
+  cancelPendingForTools,
+  chatBlocked,
+  decide,
+  listApprovals,
+  pendingApprovalsSql,
+  SETTINGS_CHANGED_REASON,
+  setApprovalLog,
+  settleResumes,
+} from './approvals.js';
 import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
 import { compact } from './compaction.js';
-import { connect, ConnectionApiError, listConnections, removeConnection, resourcesOf, setConfig, setConnectionLog } from './connectors/connections.js';
+import {
+  connect,
+  ConnectionApiError,
+  listConnections,
+  removeConnection,
+  resourcesOf,
+  setConfig,
+  setConnectionLog,
+  splitStoredConnections,
+} from './connectors/connections.js';
 import { connectorList, getConnector } from './connectors/index.js';
 import { chatCostToday, taskCostToday } from './cost.js';
 import { db } from './db/client.js';
@@ -25,6 +45,11 @@ import { secretKey } from './secrets.js';
 
 // A set but invalid ALFRED_SECRET_KEY stops startup here, with a clear error.
 secretKey();
+// Connections stored before settings existed: move iCloud's Apple ID out of the credentials.
+{
+  const split = await splitStoredConnections();
+  if (split) console.log(`Moved settings out of the credentials of ${split} connection(s).`);
+}
 
 const app = Fastify({ logger: true });
 
@@ -479,15 +504,29 @@ app.get<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:
   return resourcesOf(agent.id, findConnector(req.params.kind));
 });
 
-const connectInput = z.object({ credentials: z.record(z.string(), z.string().max(1_000)) });
+const connectInput = z
+  .object({
+    settings: z.record(z.string(), z.unknown()).optional(),
+    credentials: z.record(z.string(), z.string().max(1_000)).optional(),
+  })
+  .refine((x) => x.settings || x.credentials, 'Send settings, credentials or both.')
+  .refine((x) => !x.settings || JSON.stringify(x.settings).length <= 10_000, 'settings are too large.');
 
-/** Tests the login, then creates or replaces the connection. A failed login changes nothing. */
+/**
+ * Tests the login, then creates or replaces the connection. A missing part (settings or
+ * credentials) keeps the stored one. A failed login changes nothing.
+ */
 app.put<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:kind', async (req, reply) => {
   const agent = await findAgent(req.params.id);
   if (!agent) return reply.code(404).send({ error: 'Agent not found' });
   const connector = findConnector(req.params.kind);
-  const { credentials } = connectInput.parse(req.body);
-  return connect(agent.id, connector, credentials);
+  const parsed = connectInput.safeParse(req.body);
+  if (!parsed.success) return badRequest(reply, parsed.error.issues[0]?.message ?? 'Invalid body');
+  // Changed settings cancel waiting approvals of this connector's tools: approving an old card
+  // must not send something other than it showed (docs/specs/2026-12-23-email-connector.md).
+  return connect(agent.id, connector, parsed.data, {
+    onSettingsChanged: () => cancelPendingForTools(agent.id, Object.keys(connector.risk), SETTINGS_CHANGED_REASON, scheduler.stopPausedRun),
+  });
 });
 
 app.patch<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:kind', async (req, reply) => {

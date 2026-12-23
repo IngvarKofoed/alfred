@@ -4,6 +4,7 @@
  * gate and the Tool permissions list work unchanged. A duplicate kind or tool name throws.
  */
 import { addConnectorRisk } from '../risk.js';
+import { email } from './email.js';
 import { icloudCalendar } from './icloudCalendar.js';
 import type { AnyConnector } from './types.js';
 
@@ -30,3 +31,4 @@ export function connectorOfTool(toolName: string): AnyConnector | undefined {
 }
 
 registerConnector(icloudCalendar);
+registerConnector(email);

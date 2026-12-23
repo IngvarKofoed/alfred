@@ -24,6 +24,8 @@ export function setConnectionLog(l: Log): void {
 export type ConnectionJson = {
   kind: string;
   account: string;
+  /** Non-secret settings (e.g. `{ username }`, the mail servers). Credentials are never returned. */
+  settings: Record<string, unknown>;
   status: ConnectionStatus;
   error: string | null;
   config: unknown;
@@ -33,6 +35,7 @@ export type ConnectionJson = {
 export const connectionJson = (c: Connection): ConnectionJson => ({
   kind: c.kind,
   account: c.account,
+  settings: c.settings && typeof c.settings === 'object' ? c.settings : {},
   status: c.status,
   error: c.error,
   config: c.config,
@@ -122,7 +125,7 @@ export async function listConnections(agentId: string): Promise<ConnectionJson[]
 }
 
 function contextOf<C>(row: Connection, credentials: Record<string, string>, signal?: AbortSignal): ConnectionContext<C> {
-  return { agentId: row.agentId, account: row.account, credentials, config: row.config as C, signal };
+  return { agentId: row.agentId, account: row.account, settings: row.settings ?? {}, credentials, config: row.config as C, signal };
 }
 
 /** Thrown by the API helpers below, with the HTTP status to answer. */
@@ -136,35 +139,77 @@ export class ConnectionApiError extends Error {
   }
 }
 
+/** What PUT sends: a missing part keeps the stored one (docs/specs/2026-12-23-email-connector.md). */
+export type ConnectInput = { settings?: Record<string, unknown>; credentials?: Record<string, string> };
+
 /**
- * Tests the credentials and creates or replaces the connection. On a reconnect, ticks for
- * resources that still exist are kept. A failed login changes nothing.
+ * Tests the login with the given settings and credentials, a missing part taken from the stored
+ * connection, and creates or replaces the connection. On a reconnect to the same account, ticks
+ * for resources that still exist are kept; another account starts from the defaults. A failed
+ * login or an invalid setting changes nothing.
  */
 export async function connect(
   agentId: string,
   connector: AnyConnector,
-  credentials: Record<string, string>,
+  input: ConnectInput,
+  opts: { onSettingsChanged?: () => Promise<unknown> } = {},
 ): Promise<{ connection: ConnectionJson; resources: Resource[] }> {
+  const existing = await getConnection(agentId, connector.kind);
+  const rawSettings = input.settings ?? existing?.settings;
+  if (!rawSettings) throw new ConnectionApiError(400, 'settings are required for a new connection.');
+  let settings: Record<string, unknown>;
+  try {
+    settings = connector.parseSettings ? connector.parseSettings(rawSettings) : rawSettings;
+  } catch (err) {
+    throw new ConnectionApiError(400, err instanceof Error ? err.message : String(err));
+  }
+  const credentials = input.credentials ?? (existing ? credentialsOf(existing) : undefined);
+  if (!credentials) {
+    throw new ConnectionApiError(400, existing ? 'The stored password can no longer be decrypted. Enter it again.' : 'credentials are required for a new connection.');
+  }
   let account: string;
   let resources: Resource[] = [];
   try {
-    ({ account } = await connector.connect(credentials));
+    ({ account } = await connector.connect(settings, credentials));
     if (connector.resources) {
-      resources = await connector.resources({ agentId, account, credentials, config: connector.initialConfig([]) });
+      resources = await connector.resources({ agentId, account, settings, credentials, config: connector.initialConfig([]) });
     }
   } catch (err) {
     if (err instanceof ConnectorError) throw new ConnectionApiError(err.kind === 'auth' ? 400 : 502, err.message);
     throw err;
   }
-  const existing = await getConnection(agentId, connector.kind);
-  const config = connector.initialConfig(resources, existing?.config) as unknown;
-  const values = { account, credentials: encrypt(JSON.stringify(credentials)), config, status: 'ok' as const, error: null, verifiedAt: new Date() };
+  // Ticks never carry over to another account (another mailbox or Apple ID).
+  const previous = existing && existing.account === account ? existing.config : undefined;
+  const config = connector.initialConfig(resources, previous) as unknown;
+  const values = {
+    account,
+    settings,
+    credentials: encrypt(JSON.stringify(credentials)),
+    config,
+    status: 'ok' as const,
+    error: null,
+    verifiedAt: new Date(),
+  };
   const [row] = await db
     .insert(connections)
     .values({ agentId, kind: connector.kind, ...values })
     .onConflictDoUpdate({ target: [connections.agentId, connections.kind], set: values })
     .returning();
+  // Changed settings (e.g. another From address or server) make a waiting card stale.
+  if (existing && stableJson(existing.settings ?? {}) !== stableJson(settings)) await opts.onSettingsChanged?.();
   return { connection: connectionJson(row!), resources };
+}
+
+/** JSON with sorted keys, to compare settings whatever order they were stored in. */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v ?? null);
 }
 
 /** The resources the user can allow, e.g. the account's calendars. */
@@ -202,6 +247,29 @@ export async function setConfig(agentId: string, connector: AnyConnector, raw: u
   }
   const [updated] = await db.update(connections).set({ config }).where(eq(connections.id, row.id)).returning();
   return connectionJson(updated!);
+}
+
+/**
+ * Startup: moves non-secret fields that earlier versions kept in the encrypted credentials into
+ * `settings` (iCloud's Apple ID), re-encrypting what stays secret. Idempotent: a connection
+ * already split is left alone. Returns how many connections changed.
+ */
+export async function splitStoredConnections(): Promise<number> {
+  let changed = 0;
+  for (const row of await db.select().from(connections)) {
+    const connector = getConnector(row.kind);
+    if (!connector?.splitStored) continue;
+    const credentials = credentialsOf(row);
+    const settings = row.settings && typeof row.settings === 'object' ? row.settings : {};
+    const split = connector.splitStored({ settings, credentials, account: row.account });
+    if (!split) continue;
+    await db
+      .update(connections)
+      .set({ settings: split.settings, ...(split.credentials ? { credentials: encrypt(JSON.stringify(split.credentials)) } : {}) })
+      .where(eq(connections.id, row.id));
+    changed++;
+  }
+  return changed;
 }
 
 export async function removeConnection(agentId: string, kind: string): Promise<void> {
@@ -255,7 +323,7 @@ export function connectorTools(agentId: string, pinned: Pinned[], flags: Content
   for (const p of pinned) {
     const connector = getConnector(p.kind);
     if (!connector) continue;
-    const defs = connector.tools({ agentId, account: p.account, credentials: {}, config: connector.initialConfig([]) });
+    const defs = connector.tools({ agentId, account: p.account, settings: {}, credentials: {}, config: connector.initialConfig([]) });
     for (const [name, def] of Object.entries(defs)) {
       out[name] = tool({
         ...(def as object),

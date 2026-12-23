@@ -32,7 +32,12 @@ export const CHANGED = 'The event changed since you read it. Read it again with 
 const serverUrl = () => process.env.ICLOUD_CALDAV_URL?.trim() || 'https://caldav.icloud.com';
 
 export type CalendarConfig = { calendars: { id: string; read: boolean; write: boolean }[] };
-type Ctx = ConnectionContext<CalendarConfig>;
+/** Non-secret: the Apple ID. The app-specific password is the only credential. */
+export type CalendarSettings = { username: string };
+type Ctx = ConnectionContext<CalendarConfig, CalendarSettings>;
+
+/** The Apple ID (settings) and password (credentials) of a call, as one login. */
+const cred = (ctx: Pick<Ctx, 'settings' | 'credentials'>) => ({ username: ctx.settings?.username ?? '', password: ctx.credentials.password ?? '' });
 
 // ---------------------------------------------------------------------------
 // CalDAV access
@@ -143,7 +148,7 @@ function toResource(c: DAVCalendar): Resource {
 
 /** GETs one event object: its iCalendar text and etag. */
 async function getObject(ctx: Ctx, url: string): Promise<{ data: string; etag: string } | undefined> {
-  const res = await davFetch(ctx.signal)(url, { headers: authHeader(ctx.credentials) });
+  const res = await davFetch(ctx.signal)(url, { headers: authHeader(cred(ctx)) });
   if (res.status === 404 || res.status === 410) return undefined;
   if (!res.ok) throw new Error(`the server answered ${res.status}`);
   const etag = res.headers.get('etag');
@@ -396,9 +401,9 @@ const isRefusal = (x: unknown): x is Refusal => Boolean(x && typeof x === 'objec
 
 /** The account's calendars, fetched again when one of `ids` isn't in the cached list (e.g. new). */
 async function calendarsWith(ctx: Ctx, ids: string[]): Promise<DAVCalendar[]> {
-  const list = await calendars(ctx.credentials, ctx.signal);
+  const list = await calendars(cred(ctx), ctx.signal);
   const has = (l: DAVCalendar[]) => ids.every((id) => l.some((x) => slash(x.url) === slash(id)));
-  return has(list) ? list : calendars(ctx.credentials, ctx.signal, true);
+  return has(list) ? list : calendars(cred(ctx), ctx.signal, true);
 }
 
 async function calendarName(ctx: Ctx, id: string): Promise<string> {
@@ -601,7 +606,7 @@ async function planDelete(ctx: Ctx, raw: unknown): Promise<DeletePlan | Refusal>
 
 /** PUTs or DELETEs with If-Match; a 412 means the event changed meanwhile. */
 async function write(ctx: Ctx, method: 'PUT' | 'DELETE', url: string, data: string | undefined, match: { etag: string } | 'new') {
-  const headers: Record<string, string> = { ...authHeader(ctx.credentials) };
+  const headers: Record<string, string> = { ...authHeader(cred(ctx)) };
   if (match === 'new') headers['if-none-match'] = '*';
   else headers['if-match'] = match.etag;
   if (data !== undefined) headers['content-type'] = 'text/calendar; charset=utf-8';
@@ -628,7 +633,7 @@ function tools(ctx: Ctx): ToolSet {
       description: 'Lists the iCloud calendars you may use, with their ids, and whether you may write to them.',
       inputSchema: z.object({}),
       execute: async () => {
-        const list = await calendars(ctx.credentials, ctx.signal, true);
+        const list = await calendars(cred(ctx), ctx.signal, true);
         const out = [];
         for (const c of ctx.config.calendars) {
           const found = list.find((x) => slash(x.url) === slash(c.id));
@@ -669,7 +674,7 @@ function tools(ctx: Ctx): ToolSet {
                 calendar: cal,
                 timeRange: { start: from.toISOString(), end: to.toISOString() },
                 useMultiGet: false,
-                headers: authHeader(ctx.credentials),
+                headers: authHeader(cred(ctx)),
                 fetch: davFetch(ctx.signal),
               });
             } catch (err) {
@@ -756,15 +761,31 @@ function rangeDetail(input: unknown): string | undefined {
   return localDateOf(from) === localDateOf(last) ? a : `${a} – ${b}`;
 }
 
-export const icloudCalendar: Connector<CalendarConfig> = {
+export const icloudCalendar: Connector<CalendarConfig, CalendarSettings> = {
   kind: KIND,
   name: NAME,
   description: 'Read the events of your iCloud calendars; create, change and delete them with your approval.',
   untrusted: true,
   private: true,
 
-  async connect(credentials, signal) {
-    const username = credentials.username?.trim();
+  parseSettings(raw) {
+    const r = z.object({ username: z.string().trim().min(1).max(320) }).safeParse(raw);
+    if (!r.success) throw new Error('settings must be { username } (the Apple ID).');
+    return { username: r.data.username };
+  },
+
+  /** Before settings existed, the Apple ID was stored in the credentials: move it out. */
+  splitStored({ settings, credentials, account }) {
+    if (credentials && typeof credentials.username === 'string') {
+      const { username, ...rest } = credentials;
+      return { settings: { ...settings, username: username.trim() || account }, credentials: rest };
+    }
+    if (typeof settings.username !== 'string' || !settings.username) return { settings: { ...settings, username: account } };
+    return undefined;
+  },
+
+  async connect(settings, credentials, signal) {
+    const username = settings.username?.trim();
     const password = credentials.password?.trim();
     if (!username || !password) throw new ConnectorError('auth', 'Give the Apple ID and an app-specific password.');
     await calendars({ username, password }, signal, true);
@@ -772,7 +793,7 @@ export const icloudCalendar: Connector<CalendarConfig> = {
   },
 
   async resources(ctx) {
-    return (await calendars(ctx.credentials, ctx.signal, true)).map(toResource);
+    return (await calendars(cred(ctx), ctx.signal, true)).map(toResource);
   },
 
   parseConfig,

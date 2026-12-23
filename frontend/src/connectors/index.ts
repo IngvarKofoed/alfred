@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import type { Agent, Connection } from '../api';
+import { Email } from './Email';
 import { IcloudCalendar } from './IcloudCalendar';
 
 /** What a connector's settings component gets. */
@@ -14,4 +15,5 @@ export type ConnectorSettingsProps = {
 /** Each connector has its own settings component, by `kind`. */
 export const connectorSettings: Partial<Record<string, ComponentType<ConnectorSettingsProps>>> = {
   icloud_calendar: IcloudCalendar,
+  email: Email,
 };

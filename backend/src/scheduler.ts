@@ -434,23 +434,26 @@ export function createScheduler(opts: SchedulerOptions = {}) {
   /** Closes a waiting run as `stopped` (task paused, cancelled or deleted): nothing of it runs. */
   async function stopWaiting(taskId: string): Promise<void> {
     const rows = await db.select().from(pausedAnswers).where(eq(pausedAnswers.taskId, taskId));
-    for (const p of rows) {
-      // Marked stopped before the paused row goes, so a resume starting now finds nothing to take.
-      if (p.taskRunId) {
-        await db
-          .update(taskRuns)
-          .set({ status: 'stopped', finishedAt: now() })
-          .where(and(eq(taskRuns.id, p.taskRunId), eq(taskRuns.status, 'awaiting_approval')));
-      }
-      await cancelPaused(p, 'the task was stopped');
-      if (p.taskRunId) {
-        const [r] = await db.select({ parts: taskRuns.parts }).from(taskRuns).where(eq(taskRuns.id, p.taskRunId));
-        if (r?.parts) await db.update(taskRuns).set({ parts: await refreshApprovalParts(r.parts) }).where(eq(taskRuns.id, p.taskRunId));
-        await updateTask(taskId, { lastRunAt: now() });
-      }
-    }
+    for (const p of rows) await stopPausedRun(p, 'the task was stopped');
     // A resume that took the run just before the stop is aborted, and records `stopped`.
     running.get(taskId)?.controller.abort('stopped');
+  }
+
+  /** Closes one waiting run as `stopped`, its approvals cancelled with `reason`. */
+  async function stopPausedRun(p: PausedAnswer, reason: string): Promise<void> {
+    // Marked stopped before the paused row goes, so a resume starting now finds nothing to take.
+    if (p.taskRunId) {
+      await db
+        .update(taskRuns)
+        .set({ status: 'stopped', finishedAt: now() })
+        .where(and(eq(taskRuns.id, p.taskRunId), eq(taskRuns.status, 'awaiting_approval')));
+    }
+    await cancelPaused(p, reason);
+    if (p.taskRunId) {
+      const [r] = await db.select({ parts: taskRuns.parts }).from(taskRuns).where(eq(taskRuns.id, p.taskRunId));
+      if (r?.parts) await db.update(taskRuns).set({ parts: await refreshApprovalParts(r.parts) }).where(eq(taskRuns.id, p.taskRunId));
+      if (p.taskId) await updateTask(p.taskId, { lastRunAt: now() });
+    }
   }
 
   /** Closes a run whose answer was continuing when the backend stopped (startup). */
@@ -561,6 +564,9 @@ export function createScheduler(opts: SchedulerOptions = {}) {
       }
       await stopWaiting(taskId);
     },
+
+    /** Closes one run waiting for approval as `stopped`, e.g. because its connection's settings changed. */
+    stopPausedRun,
 
     /** Aborts every run of the agent; resolves when they are saved. */
     stopAgent(agentId: string): Promise<void> {

@@ -25,7 +25,7 @@ Each agent has its own persistent browser. It can interact with websites and aut
 
 ### Connectors
 
-Agents reach outside services through **connectors**. A connector links one agent to one account, such as an iCloud calendar, and gives that agent tools for it. You connect an account in the agent's settings; the agent never sees the password. What a connector lets an agent change goes through approval, and data read through a connector can't be sent onward without your say. The browser is for everything without a connector.
+Agents reach outside services through **connectors**. A connector links one agent to one account, for example a calendar or a mailbox, and gives that agent tools for it. You connect an account in the agent's settings; the agent never sees the password. What a connector lets an agent change goes through approval, and data read through a connector can't be sent onward without your say. The browser is for everything without a connector.
 
 ### Human browser takeover
 

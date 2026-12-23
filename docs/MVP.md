@@ -72,6 +72,7 @@ Specified in [specs/2026-12-23-connectors.md](specs/2026-12-23-connectors.md).
 - A gated connector call shows a card built from what the connector looked up itself, or is refused without asking.
 - After private connector data, web search is off and `fetch_page` needs approval for the rest of the answer or run; in chat, creating or changing a task needs approval after untrusted or private connector content; a task touched by private data starts its runs locked down until the user unlocks it in the Tasks panel.
 - **iCloud Calendar** is the first connector: an Apple ID with an app-specific password, a tick list of calendars to read and write, reading with repeating events expanded, and create, change and delete through approval (no attendees, no time change on repeating events, etag-checked).
+- **Email** is the second connector ([specs/2026-12-23-email-connector.md](specs/2026-12-23-email-connector.md)): IMAP and SMTP with server names you enter and an app password (only the password is encrypted; the server settings are shown and editable). Ticked folders can be searched and read (never marking mail read); marking runs freely; sending, replying, moving and deleting (to Trash, never erased) go through approval, with cards built from the exact message or Alfred's own lookup. Plain text only, no attachments, no quoted original in replies.
 
 ### Web app
 

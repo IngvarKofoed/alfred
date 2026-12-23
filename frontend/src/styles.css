@@ -137,9 +137,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .approval-actions input { flex: 1; min-width: 12rem; width: auto; }
 .approval-outcome { color: var(--muted); font-size: 0.85rem; }
 .approval p { margin: 0; }
-.approval-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 0.8rem; margin: 0; font-size: 0.9rem; }
-.approval-details dt { color: var(--muted); }
-.approval-details dd { margin: 0; min-width: 0; white-space: pre-wrap; }
+.approval-details, .connector-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 0.8rem; margin: 0; font-size: 0.9rem; }
+.approval-details dt, .connector-details dt { color: var(--muted); }
+.approval-details dd, .connector-details dd { margin: 0; min-width: 0; white-space: pre-wrap; }
 
 .tool-permissions { border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.8rem 0.8rem; margin: 0; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
 .tool-permissions legend { color: var(--muted); font-size: 0.85rem; padding: 0 0.3rem; }
@@ -159,12 +159,19 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .connector small { color: var(--muted); font-size: 0.85rem; }
 .connector-form { display: flex; flex-direction: column; gap: 0.75rem; }
 .connector button.danger { margin-left: 0; }
-.calendars { list-style: none; margin: 0; padding: 0; }
-.calendars li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; padding: 0.4rem 0; border-top: 1px solid var(--border); }
-.calendar-name { flex: 1; min-width: 8rem; display: flex; align-items: center; gap: 0.5rem; }
+.calendars, .resource-list { list-style: none; margin: 0; padding: 0; }
+.calendars li, .resource-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; padding: 0.4rem 0; border-top: 1px solid var(--border); }
+.calendar-name, .resource-name { flex: 1; min-width: 8rem; display: flex; align-items: center; gap: 0.5rem; }
 .calendar-color { flex-shrink: 0; width: 0.7rem; height: 0.7rem; border-radius: 50%; }
-.calendars .checkbox { align-items: center; gap: 0.35rem; }
-.calendars .checkbox input { margin: 0; }
+.calendars .checkbox, .resource-list .checkbox { align-items: center; gap: 0.35rem; }
+.calendars .checkbox input, .resource-list .checkbox input { margin: 0; }
+.connector .actions { flex-wrap: wrap; }
+.connector .error-detail { display: block; }
+.server-row { display: grid; grid-template-columns: minmax(0, 1fr) 6rem 8rem; gap: 0.5rem; }
+.checkbox input[role='switch'] { appearance: none; position: relative; flex-shrink: 0; width: 2rem; height: 1.15rem; margin-top: 0.15rem; padding: 0; border-radius: 999px; }
+.checkbox input[role='switch']::before { content: ''; position: absolute; top: 2px; left: 2px; width: calc(1.15rem - 6px); height: calc(1.15rem - 6px); border-radius: 50%; background: var(--muted); }
+.checkbox input[role='switch']:checked { background: var(--accent); border-color: var(--accent); }
+.checkbox input[role='switch']:checked::before { left: calc(100% - 1.15rem + 4px); background: var(--accent-text); }
 
 .compaction { color: var(--muted); font-size: 0.85rem; }
 .compaction summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; list-style: none; }
@@ -210,6 +217,8 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .sidebar { border-right: none; }
   .main-header .back { display: block; }
   .picker { grid-template-columns: 1fr; }
+  .server-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .server-row > :first-child { grid-column: 1 / -1; }
 }
 
 /* Usage */

@@ -53,7 +53,7 @@ export function IcloudCalendar({ agent, connection, refresh }: ConnectorSettings
       {reconnecting && (
         <Credentials
           agentId={agent.id}
-          account={connection.account}
+          account={String(connection.settings.username ?? connection.account)}
           refresh={refresh}
           onCancel={() => setReconnecting(false)}
           onConnected={() => {
@@ -79,7 +79,7 @@ export function IcloudCalendar({ agent, connection, refresh }: ConnectorSettings
 
 type CredentialsProps = {
   agentId: string;
-  /** The connected account, when reconnecting. */
+  /** The connected Apple ID, when reconnecting: only the password is asked for. */
   account?: string;
   refresh: () => Promise<void>;
   onConnected?: () => void;
@@ -97,7 +97,10 @@ function Credentials({ agentId, account, refresh, onConnected, onCancel }: Crede
     setBusy(true);
     setError(undefined);
     try {
-      await api.connect(agentId, KIND, { username: username.trim(), password });
+      await api.connect(agentId, KIND, {
+        settings: account === undefined ? { username: username.trim() } : undefined,
+        credentials: { password },
+      });
       setPassword('');
       await refresh();
       onConnected?.();
@@ -122,6 +125,7 @@ function Credentials({ agentId, account, refresh, onConnected, onCancel }: Crede
           autoCapitalize="none"
           spellCheck={false}
           inputMode="email"
+          readOnly={account !== undefined}
           required
         />
       </label>

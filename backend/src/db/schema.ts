@@ -333,7 +333,9 @@ export const connections = pgTable(
     kind: text('kind').notNull(),
     /** Shown to the user, e.g. the Apple ID. */
     account: text('account').notNull(),
-    /** `v1:<iv>:<tag>:<ciphertext>`, base64url: one JSON object. */
+    /** Non-secret settings, e.g. `{ username }` or the mail servers; returned by the API. */
+    settings: jsonb('settings').$type<Record<string, unknown>>().notNull().default({}),
+    /** `v1:<iv>:<tag>:<ciphertext>`, base64url: one JSON object holding only secrets (the password). */
     credentials: text('credentials').notNull(),
     /** The connector's allowed-resources config, e.g. `{ calendars: [{ id, read, write }] }`. */
     config: jsonb('config').notNull(),

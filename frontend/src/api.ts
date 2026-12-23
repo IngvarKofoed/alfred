@@ -50,11 +50,16 @@ export type Connection = {
   error: string | null;
   /** Shaped by the connector; its settings component knows the type. */
   config: unknown;
+  /** The non-secret settings it connected with, e.g. server names. Shaped by the connector. */
+  settings: Record<string, unknown>;
   verifiedAt: string | null;
 };
 
-/** Something on the account the agent can be allowed to use, e.g. a calendar. */
-export type ConnectorResource = { id: string; name: string; color?: string; writable: boolean };
+/** What a mail server says a folder is for. */
+export type SpecialUse = '\\Inbox' | '\\Sent' | '\\Trash' | '\\Drafts' | '\\Junk' | '\\Archive';
+
+/** Something on the account the agent can be allowed to use, e.g. a calendar or a mail folder. */
+export type ConnectorResource = { id: string; name: string; color?: string; writable: boolean; specialUse?: SpecialUse };
 
 export type ApprovalStatus =
   | 'pending'
@@ -294,10 +299,15 @@ export const api = {
   connections: (agentId: string) => request<Connection[]>(`/agents/${agentId}/connections`),
   connectionResources: (agentId: string, kind: string) =>
     request<ConnectorResource[]>(`/agents/${agentId}/connections/${kind}/resources`),
-  connect: (agentId: string, kind: string, credentials: Record<string, string>) =>
+  /** A part left out keeps the stored one. */
+  connect: (
+    agentId: string,
+    kind: string,
+    body: { settings?: Record<string, unknown>; credentials?: Record<string, string> },
+  ) =>
     request<{ connection: Connection; resources: ConnectorResource[] }>(`/agents/${agentId}/connections/${kind}`, {
       method: 'PUT',
-      body: JSON.stringify({ credentials }),
+      body: JSON.stringify(body),
     }),
   configureConnection: (agentId: string, kind: string, config: unknown) =>
     request<{ connection: Connection }>(`/agents/${agentId}/connections/${kind}`, {
