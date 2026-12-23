@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { Source, StoredPart } from '../activity.js';
 
 export type RiskLevel = 'read' | 'write-local' | 'consequential';
@@ -101,6 +101,17 @@ export const tasks = pgTable(
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),
     /** Failed runs in a row (cron), or failed attempts (one-off). */
     consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+    /**
+     * The instructions or notes were written by an answer or run that had read private connector
+     * data, so a run starts with web tools locked down. Cleared only when the user unlocks the task
+     * (docs/specs/2026-12-23-connectors.md).
+     */
+    privateNotes: boolean('private_notes').notNull().default(false),
+    /**
+     * Set when the user unlocks the task: later runs see only runs and notifications after it, so
+     * history written while it read private data doesn't reach an unlocked run.
+     */
+    historyFrom: timestamp('history_from', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -225,6 +236,12 @@ export type PausedSnapshot = {
   webAccess: boolean;
   /** The answer had received web content before it paused (the memory tool refuses writes after that). */
   untrustedSeen: boolean;
+  /** The answer had received private connector data: web tools stay locked down (docs/specs/2026-12-23-connectors.md). */
+  privateSeen?: boolean;
+  /** Chat: a result of an untrusted or private connector was read; create_task and update_task stay gated. */
+  connectorSeen?: boolean;
+  /** The connections whose tools the answer had, so a resume defines the same tools. */
+  connections?: { kind: string; account: string }[];
   /** Task runs: what the scheduler needs when the run ends. */
   scheduled?: boolean;
   scheduleBefore?: Schedule;
@@ -262,7 +279,8 @@ export const pausedAnswers = pgTable(
   (t) => [index('paused_answers_agent_idx').on(t.agentId)],
 );
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled' | 'executing' | 'done' | 'failed';
+/** `refused`: a connector refused the call before asking (docs/specs/2026-12-23-connectors.md); it never paused. */
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled' | 'executing' | 'done' | 'failed' | 'refused';
 
 /** One gated tool call waiting for, or decided by, the user. Kept after its answer ends. */
 export const approvals = pgTable(
@@ -283,7 +301,9 @@ export const approvals = pgTable(
     toolName: text('tool_name').notNull(),
     input: jsonb('input'),
     summary: text('summary').notNull(),
-    status: text('status', { enum: ['pending', 'approved', 'rejected', 'expired', 'cancelled', 'executing', 'done', 'failed'] })
+    /** Facts a connector looked up for the card (docs/specs/2026-12-23-connectors.md). */
+    details: jsonb('details').$type<Record<string, string>>(),
+    status: text('status', { enum: ['pending', 'approved', 'rejected', 'expired', 'cancelled', 'executing', 'done', 'failed', 'refused'] })
       .notNull()
       .default('pending'),
     reason: text('reason'),
@@ -297,7 +317,36 @@ export const approvals = pgTable(
   ],
 );
 
+export type ConnectionStatus = 'ok' | 'reconnect' | 'unreachable';
+
+/**
+ * One agent's account on a connector (docs/specs/2026-12-23-connectors.md): at most one per agent
+ * and connector. `credentials` is encrypted (secrets.ts); the key is never in the database.
+ */
+export const connections = pgTable(
+  'connections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    /** Shown to the user, e.g. the Apple ID. */
+    account: text('account').notNull(),
+    /** `v1:<iv>:<tag>:<ciphertext>`, base64url: one JSON object. */
+    credentials: text('credentials').notNull(),
+    /** The connector's allowed-resources config, e.g. `{ calendars: [{ id, read, write }] }`. */
+    config: jsonb('config').notNull(),
+    status: text('status', { enum: ['ok', 'reconnect', 'unreachable'] }).notNull().default('ok'),
+    error: text('error'),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('connections_agent_kind_idx').on(t.agentId, t.kind)],
+);
+
 export type Agent = typeof agents.$inferSelect;
+export type Connection = typeof connections.$inferSelect;
 export type PausedAnswer = typeof pausedAnswers.$inferSelect;
 export type Approval = typeof approvals.$inferSelect;
 export type Message = typeof messages.$inferSelect;

@@ -14,8 +14,10 @@ import {
   failChatPaused,
   refreshApprovalParts,
   savePause,
+  saveRefused,
   setResumer,
 } from './approvals.js';
+import { answerPins, connectorDescriber, connectorFlags, connectorTools, type ContentFlags, type Pinned } from './connectors/connections.js';
 import { activeHistory, chooseCutoff, compact, type CompactResult, latestCompaction, needsCompaction, taskTitles } from './compaction.js';
 import { db } from './db/client.js';
 import { type Agent, agents, messages, type PausedAnswer, pausedAnswers } from './db/schema.js';
@@ -61,11 +63,27 @@ export function chatTools(
   agent: Pick<Agent, 'id' | 'provider' | 'model' | 'webAccess'>,
   messageId: string,
   untrusted: { seen: boolean },
+  priv: { seen: boolean } = { seen: false },
+  pinned: Pinned[] = [],
+  connectorSeen: { seen: boolean } = { seen: false },
 ) {
   const support = taskSupport(agent.provider, agent.model);
+  const flags: ContentFlags = { untrusted, priv, connector: connectorSeen };
   return mergeTools(
     toolsFor(agent),
-    support.ok ? chatTaskTools(agent, { stopRun: (id) => deps.stopRun(id) }) : undefined,
+    connectorTools(agent.id, pinned, flags),
+    support.ok
+      ? chatTaskTools(agent, {
+          stopRun: (id) => deps.stopRun(id),
+          privateSeen: () => priv.seen,
+          // A flagged task's notes are private data written after untrusted content.
+          onPrivateRead: () => {
+            priv.seen = true;
+            untrusted.seen = true;
+            connectorSeen.seen = true;
+          },
+        })
+      : undefined,
     hasMemoryTools(agent)
       ? memoryTool(agent.id, {
           source: 'chat',
@@ -152,7 +170,10 @@ export async function chatAnswer(
 
   const modelMessages: ModelMessage[] = toModelMessages(history, titles, latest && { summary: latest.summary, throughCreatedAt: latest.throughCreatedAt });
   const untrusted = { seen: false };
-  const tools = chatTools(agent, assistantId, untrusted);
+  const priv = { seen: false };
+  const pinned = await answerPins(agent);
+  const connectorSeen = { seen: false };
+  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen);
 
   const answer = runAnswer({
     agent,
@@ -161,6 +182,11 @@ export async function chatAnswer(
     tools,
     signal: controller.signal,
     untrusted,
+    priv,
+    connectors: connectorFlags(pinned),
+    describe: connectorDescriber(agent.id, pinned),
+    gateTasks: true,
+    connectorSeen,
     onPart: (part) => writer.write({ ...part }),
     log,
   });
@@ -186,6 +212,7 @@ export async function chatAnswer(
   ]);
   const cost = o.cost === null && compactCost === null ? null : addCost(o.cost, compactCost);
   const parts = [...prefix, ...o.parts];
+  await saveRefused({ agentId: agent.id, kind: 'chat', messageId: assistantId }, o.refused).catch((err) => log(err, 'saving refused calls failed'));
 
   if (isPaused(o) && !streamError) {
     // Saved before the stream closes: the chat reloads when it ends and starts polling.
@@ -218,6 +245,9 @@ export async function chatAnswer(
           level: answer.produced.level,
           webAccess: agent.webAccess,
           untrustedSeen: untrusted.seen,
+          privateSeen: priv.seen,
+          connectorSeen: connectorSeen.seen,
+          connections: pinned,
         },
         pending: o.pending,
         log,
@@ -307,18 +337,34 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
   const messageId = paused.messageId!;
   const s = paused.snapshot;
   const untrusted = { seen: s.untrustedSeen };
-  const tools = chatTools({ id: agent.id, provider: s.provider, model: s.model, webAccess: s.webAccess }, messageId, untrusted);
+  const priv = { seen: s.privateSeen ?? false };
+  const connectorSeen = { seen: s.connectorSeen ?? false };
+  // The connections the answer paused with: their tools are always defined, and fail cleanly
+  // when the connection was removed or changed meanwhile.
+  const pinned = s.connections ?? [];
+  const tools = chatTools({ id: agent.id, provider: s.provider, model: s.model, webAccess: s.webAccess }, messageId, untrusted, priv, pinned, connectorSeen);
   const log = deps.log;
 
   let started: Awaited<ReturnType<typeof continueAnswer>>;
   try {
-    started = await continueAnswer(paused, { agent, tools, untrusted, signal: controller.signal, log });
+    started = await continueAnswer(paused, {
+      agent,
+      tools,
+      untrusted,
+      priv,
+      describe: connectorDescriber(agent.id, pinned),
+      gateTasks: true,
+      connectorSeen,
+      signal: controller.signal,
+      log,
+    });
   } catch (err) {
     await failChatPaused(paused, errorText(err));
     return;
   }
   // Nobody reads the UI stream of a continued answer; the open chat polls.
   const o = await started.running.outcome;
+  await saveRefused({ agentId: agent.id, kind: 'chat', messageId }, o.refused).catch((err) => log(err, 'saving refused calls failed'));
   const totals = {
     inputTokens: addTokens(paused.inputTokens, o.inputTokens),
     outputTokens: addTokens(paused.outputTokens, o.outputTokens),
@@ -345,7 +391,7 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       ...totals,
       contextTokens: paused.contextTokens,
       steps: paused.steps + o.steps,
-      snapshot: { ...s, untrustedSeen: untrusted.seen },
+      snapshot: { ...s, untrustedSeen: untrusted.seen, privateSeen: priv.seen, connectorSeen: connectorSeen.seen },
       pending: o.pending,
       replaceId: paused.id,
       log,

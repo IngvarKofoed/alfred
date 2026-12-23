@@ -37,6 +37,7 @@ export function Approvals({ onRefresh }: { /** For the badge. */ onRefresh: () =
       toolName={a.toolName}
       input={a.input}
       summary={a.summary}
+      details={a.details}
       status={a.status}
       reason={a.reason}
       onDecided={() => void reload()}

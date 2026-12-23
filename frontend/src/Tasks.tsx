@@ -109,8 +109,22 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
     <section className="task">
       <div className="task-head">
         <h3>{task.title}</h3>
+        {task.privateNotes && (
+          <span
+            className="badge badge-locked"
+            title="Web search is off and page reads need your approval in its runs, because the task read private data (e.g. your calendar)."
+          >
+            Locked down — read private data
+          </span>
+        )}
         <span className={`badge badge-${running ? 'running' : task.status}`}>{running ? 'running' : task.status}</span>
       </div>
+      {task.privateNotes && (
+        <p className="task-locked">
+          This task read private data, so its runs start with web search off and page reads needing your approval. Unlock
+          it once you've checked its instructions and notes; its runs then start with a fresh history.
+        </p>
+      )}
       <div className="task-info">
         <span>{task.scheduleText}</span>
         {task.status === 'active' && task.nextRunAt && (
@@ -158,6 +172,23 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
             }}
           >
             Cancel
+          </button>
+        )}
+        {task.privateNotes && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              if (
+                confirm(
+                  `Unlock "${task.title}"? Check its instructions and notes first: its runs will have web access again, and they won't see earlier runs.`,
+                )
+              ) {
+                void act(() => api.unlockTask(task.id));
+              }
+            }}
+          >
+            Unlock
           </button>
         )}
         <button

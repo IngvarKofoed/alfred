@@ -36,7 +36,25 @@ export type Tool = {
   description: string;
   /** False for tools the provider runs, which can't require approval. */
   gateable: boolean;
+  /** The connector's kind, on tools that come from one. */
+  connector?: string;
 };
+
+export type ConnectorInfo = { kind: string; name: string; description: string };
+
+/** One agent's account on a connector. Credentials are never sent to the browser. */
+export type Connection = {
+  kind: string;
+  account: string;
+  status: 'ok' | 'reconnect' | 'unreachable';
+  error: string | null;
+  /** Shaped by the connector; its settings component knows the type. */
+  config: unknown;
+  verifiedAt: string | null;
+};
+
+/** Something on the account the agent can be allowed to use, e.g. a calendar. */
+export type ConnectorResource = { id: string; name: string; color?: string; writable: boolean };
 
 export type ApprovalStatus =
   | 'pending'
@@ -46,7 +64,8 @@ export type ApprovalStatus =
   | 'cancelled'
   | 'executing'
   | 'done'
-  | 'failed';
+  | 'failed'
+  | 'refused';
 
 /** A tool call that needs your decision, as a part of the answer that made it. */
 export type ApprovalData = {
@@ -54,6 +73,8 @@ export type ApprovalData = {
   toolName: string;
   input: unknown;
   summary: string;
+  /** Facts the connector looked up about the target. */
+  details?: Record<string, string> | null;
   status: ApprovalStatus;
   reason?: string | null;
 };
@@ -80,9 +101,12 @@ export type ProviderOption = { id: string; name: string; models: ModelOption[] }
 
 export type MemoryAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
 
-/** One thing the agent did (web search, page read, memory or history use, compaction), shown as a row in the answer. */
+/** One thing the agent did (web search, page read, memory, history or connector use, compaction), shown as a row in the answer. */
 export type Activity = {
-  kind: 'search' | 'read' | 'memory' | 'history' | 'compact';
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector';
+  /** Connector: what was done ("Read calendar") and to what ("Thu 7 Jan"). */
+  label?: string;
+  detail?: string;
   query?: string;
   url?: string;
   /** Memory: the file and what was done to it. */
@@ -180,6 +204,8 @@ export type Task = {
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastRun?: TaskRun | null;
+  /** The task read private connector data: its runs start locked down until unlocked (docs/specs/2026-12-23-connectors.md). */
+  privateNotes?: boolean;
 };
 
 export type TaskList = {
@@ -264,6 +290,22 @@ export const api = {
     request<Agent>(`/agents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteAgent: (id: string) => request<void>(`/agents/${id}`, { method: 'DELETE' }),
   tools: () => request<Tool[]>('/tools'),
+  connectors: () => request<ConnectorInfo[]>('/connectors'),
+  connections: (agentId: string) => request<Connection[]>(`/agents/${agentId}/connections`),
+  connectionResources: (agentId: string, kind: string) =>
+    request<ConnectorResource[]>(`/agents/${agentId}/connections/${kind}/resources`),
+  connect: (agentId: string, kind: string, credentials: Record<string, string>) =>
+    request<{ connection: Connection; resources: ConnectorResource[] }>(`/agents/${agentId}/connections/${kind}`, {
+      method: 'PUT',
+      body: JSON.stringify({ credentials }),
+    }),
+  configureConnection: (agentId: string, kind: string, config: unknown) =>
+    request<{ connection: Connection }>(`/agents/${agentId}/connections/${kind}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ config }),
+    }),
+  disconnect: (agentId: string, kind: string) =>
+    request<void>(`/agents/${agentId}/connections/${kind}`, { method: 'DELETE' }),
   approvals: (status: 'pending' | 'recent') => request<Approval[]>(`/approvals?status=${status}`),
   decideApproval: (id: string, approved: boolean, reason?: string) =>
     request<{ approval: Approval }>(`/approvals/${id}`, { method: 'POST', body: JSON.stringify({ approved, reason }) }),
@@ -275,6 +317,7 @@ export const api = {
   setTaskStatus: (taskId: string, status: 'active' | 'paused' | 'cancelled') =>
     request<unknown>(`/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   runTask: (taskId: string) => request<unknown>(`/tasks/${taskId}/run`, { method: 'POST' }),
+  unlockTask: (taskId: string) => request<unknown>(`/tasks/${taskId}/unlock`, { method: 'POST' }),
   deleteTask: (taskId: string) => request<void>(`/tasks/${taskId}`, { method: 'DELETE' }),
   memory: async (agentId: string) => (await request<{ files: MemoryFile[] }>(`/agents/${agentId}/memory`)).files,
   saveMemory: (agentId: string, path: string, content: string) =>

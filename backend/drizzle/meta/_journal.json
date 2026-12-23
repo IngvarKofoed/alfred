@@ -43,6 +43,13 @@
       "when": 1797969168023,
       "tag": "0005_tool_risk_and_approvals",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798009100676,
+      "tag": "0006_connectors",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,8 @@ import { parseRange, usageReport } from './usage.js';
 import { approvalJson, cancelChatPaused, chatBlocked, decide, listApprovals, pendingApprovalsSql, setApprovalLog, settleResumes } from './approvals.js';
 import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
 import { compact } from './compaction.js';
+import { connect, ConnectionApiError, listConnections, removeConnection, resourcesOf, setConfig, setConnectionLog } from './connectors/connections.js';
+import { connectorList, getConnector } from './connectors/index.js';
 import { chatCostToday, taskCostToday } from './cost.js';
 import { db } from './db/client.js';
 import { agents, compactions, messages, type Agent, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
@@ -17,7 +19,12 @@ import { deleteSubscription, pushPublicKey, saveSubscription } from './notify.js
 import { errorText } from './runner.js';
 import { checkToolRisk, toolList } from './risk.js';
 import { resumeTime } from './schedule.js';
+import { unlockTask, userEditPatch } from './taskTools.js';
 import { createScheduler } from './scheduler.js';
+import { secretKey } from './secrets.js';
+
+// A set but invalid ALFRED_SECRET_KEY stops startup here, with a clear error.
+secretKey();
 
 const app = Fastify({ logger: true });
 
@@ -26,6 +33,7 @@ const scheduler = createScheduler({ log: appLog });
 // stopTask now also closes a run waiting for approval (database work), so it can reject.
 configureChat({ stopRun: (id) => void scheduler.stopTask(id).catch((err) => appLog(err, 'stopping a task run failed')), log: appLog });
 setApprovalLog(appLog);
+setConnectionLog(appLog);
 
 const agentInput = z.object({
   name: z.string().trim().min(1).max(100),
@@ -81,6 +89,9 @@ function checkSelection(provider: string, model: string, level: string): string 
 
 app.setErrorHandler((err, _req, reply) => {
   if (err instanceof ModelSelectionError || err instanceof BadRequest) return badRequest(reply, err.message);
+  if (err instanceof ConnectionApiError) {
+    return reply.code(err.code).send({ error: err.message, ...(err.status ? { status: err.status } : {}) });
+  }
   if (err instanceof z.ZodError) return badRequest(reply, z.prettifyError(err));
   // Fastify's own client errors (malformed JSON, body too large, ...) keep their status.
   const status = (err as { statusCode?: unknown }).statusCode;
@@ -376,38 +387,58 @@ app.get<{ Params: { id: string }; Querystring: { offset?: string } }>('/api/task
     .offset(offset);
 });
 
-const taskPatch = z.object({ status: z.enum(['active', 'paused', 'cancelled']) });
+const taskPatch = z.object({
+  status: z.enum(['active', 'paused', 'cancelled']).optional(),
+  /** The user's own edit; it doesn't unlock a locked-down task (that is POST /api/tasks/:id/unlock). */
+  instructions: z.string().trim().min(1).max(20_000).optional(),
+  notes: z.string().max(2_000).optional(),
+});
 
-/** Pause, resume or cancel a task from the UI. Returns the task. */
+/** Pause, resume or cancel a task from the UI, or edit its instructions or notes. Returns the task. */
 app.patch<{ Params: { id: string } }>('/api/tasks/:id', async (req, reply) => {
   const task = await findTask(req.params.id);
   if (!task) return reply.code(404).send({ error: 'Task not found' });
-  const { status } = taskPatch.parse(req.body);
+  const { status, instructions, notes } = taskPatch.parse(req.body);
   const finished = task.status === 'done' || task.status === 'failed' || task.status === 'cancelled';
-  let patch: Partial<Task> = {};
-  if (status === 'active') {
+  let patch: Partial<Task> = userEditPatch({ instructions, notes });
+  if (status === undefined) {
+    // An edit only.
+  } else if (status === 'active') {
     if (finished) {
       return reply.code(409).send({ error: `This task is ${task.status}. Only the agent can reactivate it, with a new schedule.` });
     }
     if (task.status === 'paused') {
-      patch = { status: 'active', nextRunAt: resumeTime(task.schedule, new Date()), consecutiveFailures: 0 };
+      patch = { ...patch, status: 'active', nextRunAt: resumeTime(task.schedule, new Date()), consecutiveFailures: 0 };
     }
   } else if (status === 'paused') {
     if (finished) return reply.code(409).send({ error: `This task is ${task.status}; only active tasks can be paused.` });
-    if (task.status === 'active') patch = { status: 'paused' };
+    if (task.status === 'active') patch = { ...patch, status: 'paused' };
   } else if (task.status !== 'cancelled') {
-    patch = { status: 'cancelled', nextRunAt: null };
+    patch = { ...patch, status: 'cancelled', nextRunAt: null };
   }
   let updated = task;
   if (Object.keys(patch).length) {
     [updated] = (await db.update(tasks).set({ ...patch, updatedAt: new Date() }).where(eq(tasks.id, task.id)).returning()) as [Task];
-    if (status !== 'active') await scheduler.stopTask(task.id);
+    if (status !== undefined && status !== 'active' && patch.status !== undefined) await scheduler.stopTask(task.id);
   }
   const [json] = await withLastRuns([updated]);
   return json;
 });
 
 /** Runs the task now. Returns 202 with the started (or budget-skipped) run once it has started. */
+/**
+ * Unlocks a task that read private data: its runs no longer start locked down, and they see only
+ * history from now on (docs/specs/2026-12-23-connectors.md). Returns the task.
+ */
+app.post<{ Params: { id: string } }>('/api/tasks/:id/unlock', async (req, reply) => {
+  const task = await findTask(req.params.id);
+  if (!task) return reply.code(404).send({ error: 'Task not found' });
+  const updated = await unlockTask(task.id);
+  if (!updated) return reply.code(404).send({ error: 'Task not found' });
+  const [json] = await withLastRuns([updated]);
+  return json;
+});
+
 app.post<{ Params: { id: string } }>('/api/tasks/:id/run', async (req, reply) => {
   const task = await findTask(req.params.id);
   if (!task) return reply.code(404).send({ error: 'Task not found' });
@@ -422,6 +453,56 @@ app.delete<{ Params: { id: string } }>('/api/tasks/:id', async (req, reply) => {
   if (!task) return reply.code(404).send({ error: 'Task not found' });
   await scheduler.stopTask(task.id);
   await db.delete(tasks).where(eq(tasks.id, task.id));
+  return reply.code(204).send();
+});
+
+// ---------------------------------------------------------------------------
+// Connectors (docs/specs/2026-12-23-connectors.md)
+
+app.get('/api/connectors', async () => connectorList().map((c) => ({ kind: c.kind, name: c.name, description: c.description })));
+
+function findConnector(kind: string) {
+  const c = getConnector(kind);
+  if (!c) throw new ConnectionApiError(404, `Unknown connector ${kind}.`);
+  return c;
+}
+
+app.get<{ Params: { id: string } }>('/api/agents/:id/connections', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  return listConnections(agent.id);
+});
+
+app.get<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:kind/resources', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  return resourcesOf(agent.id, findConnector(req.params.kind));
+});
+
+const connectInput = z.object({ credentials: z.record(z.string(), z.string().max(1_000)) });
+
+/** Tests the login, then creates or replaces the connection. A failed login changes nothing. */
+app.put<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:kind', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  const connector = findConnector(req.params.kind);
+  const { credentials } = connectInput.parse(req.body);
+  return connect(agent.id, connector, credentials);
+});
+
+app.patch<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:kind', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  const connector = findConnector(req.params.kind);
+  const { config } = z.object({ config: z.unknown() }).parse(req.body);
+  return { connection: await setConfig(agent.id, connector, config) };
+});
+
+app.delete<{ Params: { id: string; kind: string } }>('/api/agents/:id/connections/:kind', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  findConnector(req.params.kind);
+  await removeConnection(agent.id, req.params.kind);
   return reply.code(204).send();
 });
 

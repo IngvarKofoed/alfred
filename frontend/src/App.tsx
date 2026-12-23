@@ -18,7 +18,8 @@ function parseRoute(hash: string): Route {
   if (parts[0] === 'new') return { view: 'new' };
   if (parts[0] === 'approvals') return { view: 'approvals' };
   if (parts[0] === 'usage') return { view: 'usage' };
-  if (parts[0] === 'a' && parts[1]) {
+  // `agents/<id>` is the form in push links about a broken connection.
+  if ((parts[0] === 'a' || parts[0] === 'agents') && parts[1]) {
     const view = parts[2] === 'settings' || parts[2] === 'tasks' || parts[2] === 'memory' ? parts[2] : 'chat';
     return { view, id: parts[1] };
   }

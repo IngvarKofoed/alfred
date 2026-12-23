@@ -61,7 +61,17 @@ Specified in [specs/2026-12-22-tool-risk-and-approvals.md](specs/2026-12-22-tool
 - Every tool call has a risk level, `read`, `write-local` or `consequential`, declared per tool (per action where a tool does several things). Per agent, a level can only be raised. An unknown tool counts as `consequential`. Provider-run tools (web search, `urlContext`) are always `read` and can't be gated.
 - A `consequential` call never runs without the user's approval. The answer or task run pauses durably in Postgres, a push says "Approval needed", and the user approves or rejects (with a reason) in the chat or an Approvals inbox. The same answer then continues.
 - A new chat message cancels a paused chat answer. Pending approvals expire after 24 hours. A restart keeps pending approvals; an answer that was continuing is closed, never replayed.
-- No current tool is `consequential` by default.
+- Only connector write tools are `consequential` by default.
+
+### Connectors
+
+Specified in [specs/2026-12-23-connectors.md](specs/2026-12-23-connectors.md).
+
+- A connector links one agent to one outside account and gives it tools; the registry lists the connectors, and each has its own settings component in the agent's settings. At most one connection per agent and connector.
+- Credentials are stored encrypted (AES-256-GCM), with the key from `ALFRED_SECRET_KEY` or `data/secret.key`, never in the database.
+- A gated connector call shows a card built from what the connector looked up itself, or is refused without asking.
+- After private connector data, web search is off and `fetch_page` needs approval for the rest of the answer or run; in chat, creating or changing a task needs approval after untrusted or private connector content; a task touched by private data starts its runs locked down until the user unlocks it in the Tasks panel.
+- **iCloud Calendar** is the first connector: an Apple ID with an app-specific password, a tick list of calendars to read and write, reading with repeating events expanded, and create, change and delete through approval (no attendees, no time change on repeating events, etag-checked).
 
 ### Web app
 

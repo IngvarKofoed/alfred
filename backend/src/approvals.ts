@@ -24,7 +24,8 @@ import {
 import { ModelSelectionError, resolveModel } from './llm.js';
 import { sendPush } from './notify.js';
 import { summarize } from './risk.js';
-import { type PendingApproval, type RunningAnswer, runAnswer } from './runner.js';
+import type { Describer } from './connectors/connections.js';
+import { type PendingApproval, type RefusedCall, type RunningAnswer, runAnswer } from './runner.js';
 
 /** Pending approvals older than this expire, as rejected. */
 export const APPROVAL_TTL_MS = 24 * 60 * 60_000;
@@ -191,17 +192,51 @@ export async function savePause(input: PauseInput): Promise<PausedAnswer> {
         taskRunId: input.taskRunId ?? null,
         toolName: p.toolName,
         input: (p.input ?? null) as never,
-        summary: summarize(p.toolName, p.input),
+        summary: p.summary ?? summarize(p.toolName, p.input),
+        details: p.details ?? null,
       })),
     );
     return row!;
   });
-  const first = summarize(input.pending[0]!.toolName, input.pending[0]!.input);
+  const first = input.pending[0]!.summary ?? summarize(input.pending[0]!.toolName, input.pending[0]!.input);
   const more = input.pending.length > 1 ? ` (+${input.pending.length - 1} more)` : '';
   void sendPush({ title: 'Approval needed', body: `${input.agent.name}: ${first}${more}`.slice(0, 200), url: '/#/approvals' }).catch((err) =>
     input.log?.(err, 'push failed'),
   );
   return paused;
+}
+
+/**
+ * Stores the calls a connector refused before asking (docs/specs/2026-12-23-connectors.md), as
+ * `refused` approvals for the inbox history. They never paused, so there is no push.
+ */
+export async function saveRefused(
+  where: { agentId: string; kind: Kind; messageId?: string; taskId?: string; taskRunId?: string },
+  refused: RefusedCall[],
+  now = new Date(),
+): Promise<void> {
+  if (!refused.length) return;
+  await db
+    .insert(approvals)
+    .values(
+      refused.map((r) => ({
+        id: r.approvalId,
+        toolCallId: r.toolCallId,
+        pausedAnswerId: null,
+        agentId: where.agentId,
+        kind: where.kind,
+        messageId: where.messageId ?? null,
+        taskId: where.taskId ?? null,
+        taskRunId: where.taskRunId ?? null,
+        toolName: r.toolName,
+        input: (r.input ?? null) as never,
+        summary: summarize(r.toolName, r.input),
+        status: 'refused' as const,
+        reason: r.reason,
+        decidedAt: now,
+      })),
+    )
+    .onConflictDoNothing();
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +448,11 @@ export type ContinueOptions = {
   agent: Pick<Agent, 'toolRisk'>;
   tools: ToolSet | undefined;
   untrusted: { seen: boolean };
+  /** Private connector data was read (docs/specs/2026-12-23-connectors.md). */
+  priv: { seen: boolean };
+  describe?: Describer;
+  gateTasks?: boolean;
+  connectorSeen?: { seen: boolean };
   signal: AbortSignal;
   onPart?: (part: LivePart) => void;
   log?: Log;
@@ -446,6 +486,11 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
     priorSteps: paused.steps,
     initialParts: paused.parts,
     untrusted: opts.untrusted,
+    priv: opts.priv,
+    describe: opts.describe,
+    gateTasks: opts.gateTasks,
+    connectorSeen: opts.connectorSeen,
+    decidedCallIds: new Set(rows.map((r) => r.toolCallId)),
     onPart: opts.onPart,
     log: opts.log,
   });
@@ -511,6 +556,7 @@ export type ApprovalJson = {
   toolName: string;
   input: unknown;
   summary: string;
+  details: Record<string, string> | null;
   status: ApprovalStatus;
   reason: string | null;
   origin: { kind: 'chat'; messageId: string | null } | { kind: 'task'; taskId: string | null; taskTitle: string | null; runId: string | null };
@@ -545,6 +591,7 @@ export function approvalJson(a: Approval, agentName: string, taskTitle: string |
     toolName: a.toolName,
     input: a.input,
     summary: a.summary,
+    details: a.details ?? null,
     status: a.status,
     reason: a.reason,
     origin: a.kind === 'chat' ? { kind: 'chat', messageId: a.messageId } : { kind: 'task', taskId: a.taskId, taskTitle, runId: a.taskRunId },

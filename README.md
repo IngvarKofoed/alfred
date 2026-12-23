@@ -57,6 +57,23 @@ sudo tailscale serve --bg 8080   # HTTPS on your tailnet
 ```
 
 The web app listens on `127.0.0.1:8080` only; Tailscale makes it reachable from your devices.
+The backend bind-mounts `./data` for `data/secret.key` (below); create it writable by uid 1000
+(the image's `node` user), e.g. `mkdir -p data && sudo chown 1000 data`.
+
+## Connectors and the secret key
+
+Connector passwords (e.g. an Apple ID app-specific password for iCloud Calendar) are stored in
+the database encrypted with AES-256-GCM. The key is `ALFRED_SECRET_KEY` in `.env` (32 bytes,
+base64: `openssl rand -base64 32`) or, when that is unset, `data/secret.key`, which Alfred
+creates with mode 0600 on first start. Keep the key out of database backups, and back it up
+separately: without it, every connection has to be reconnected. In local development the key
+and the PGlite database share `data/`, so a copy of the whole folder holds both.
+
+For iCloud Calendar, an Apple ID just for Alfred is recommended, with your calendars shared to
+it: an app-specific password opens the whole iCloud account (mail, contacts, all calendars),
+and which calendars an agent may use is enforced only by Alfred. Create the app-specific
+password at appleid.apple.com. Changing the Apple ID's password revokes it; the agent's
+settings then ask you to reconnect.
 
 ## Models
 

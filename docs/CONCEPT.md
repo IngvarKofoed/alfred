@@ -23,6 +23,10 @@ Each agent has a single, ongoing conversation with the user, like a relationship
 
 Each agent has its own persistent browser. It can interact with websites and authenticated services without dedicated API integrations. Tabs, cookies and sessions survive restarts.
 
+### Connectors
+
+Agents reach outside services through **connectors**. A connector links one agent to one account, such as an iCloud calendar, and gives that agent tools for it. You connect an account in the agent's settings; the agent never sees the password. What a connector lets an agent change goes through approval, and data read through a connector can't be sent onward without your say. The browser is for everything without a connector.
+
 ### Human browser takeover
 
 Through the web interface, the user can watch an agent's browser live and temporarily **take control**: log in to a website, solve a CAPTCHA or do a manual step. They then **return control**. The browser session continues uninterrupted, and the agent resumes with the same tabs and sessions.

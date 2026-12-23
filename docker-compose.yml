@@ -24,6 +24,9 @@ services:
       PORT: "3000"
     volumes:
       - ./config:/app/config:ro
+      # data/secret.key, the key that encrypts connector passwords (docs/specs/2026-12-23-connectors.md).
+      # Must be writable by the image's `node` user (uid 1000).
+      - ./data:/app/data
     depends_on:
       postgres:
         condition: service_healthy

@@ -95,8 +95,12 @@ export async function notify(agent: Pick<Agent, 'id' | 'name'>, opts: NotifyOpti
 
 export type PushPayload = { title: string; body: string; url: string };
 
+/** Tests replace sending with a recorder. */
+export const pushOverride: { fn?: (payload: PushPayload) => Promise<void> } = {};
+
 /** Sends a payload to every subscribed device; drops subscriptions the push service no longer knows. */
 export async function sendPush(payload: PushPayload): Promise<void> {
+  if (pushOverride.fn) return pushOverride.fn(payload);
   const subs = await db.select().from(pushSubscriptions);
   if (subs.length === 0) return;
   const vapidDetails = await vapid();

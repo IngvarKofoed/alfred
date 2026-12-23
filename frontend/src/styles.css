@@ -60,6 +60,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 
 /* Settings */
 .settings { padding: 1rem; max-width: 720px; width: 100%; display: flex; flex-direction: column; gap: 1rem; overflow-y: auto; }
+.settings-form { display: flex; flex-direction: column; gap: 1rem; }
 .field small { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 0.25rem; }
 .field span, .picker label span { display: block; color: var(--muted); font-size: 0.85rem; margin-bottom: 0.25rem; }
 .actions { display: flex; gap: 0.5rem; }
@@ -115,6 +116,8 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .badge { flex-shrink: 0; padding: 0 0.5rem; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 0.75rem; }
 .badge-active, .badge-running { color: var(--accent); }
 .badge-failed { color: var(--danger); }
+.badge-locked { color: var(--danger); }
+.task-locked { margin: 0.25rem 0; color: var(--muted); font-size: 0.85rem; }
 .finished summary { cursor: pointer; color: var(--muted); }
 .finished-list { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 0.9rem; }
 .runs { display: flex; flex-direction: column; gap: 0.75rem; }
@@ -136,6 +139,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .approval-actions input { flex: 1; min-width: 12rem; width: auto; }
 .approval-outcome { color: var(--muted); font-size: 0.85rem; }
 .approval p { margin: 0; }
+.approval-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 0.8rem; margin: 0; font-size: 0.9rem; }
+.approval-details dt { color: var(--muted); }
+.approval-details dd { margin: 0; min-width: 0; white-space: pre-wrap; }
 
 .tool-permissions { border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.8rem 0.8rem; margin: 0; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
 .tool-permissions legend { color: var(--muted); font-size: 0.85rem; padding: 0 0.3rem; }
@@ -144,6 +150,23 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .tool small { display: block; color: var(--muted); font-size: 0.85rem; }
 .tool select { width: auto; flex-shrink: 0; }
 .settings > * { flex-shrink: 0; }
+.tool-group { display: flex; flex-direction: column; gap: 0.7rem; border-top: 1px solid var(--border); padding-top: 0.6rem; }
+.tool-group h3 { margin: 0; font-size: 0.9rem; font-weight: 600; }
+
+/* Connectors */
+.connectors { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+.connector { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 0.8rem 0.9rem; display: flex; flex-direction: column; gap: 0.75rem; overflow-wrap: anywhere; }
+.connector h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.connector p { margin: 0; }
+.connector small { color: var(--muted); font-size: 0.85rem; }
+.connector-form { display: flex; flex-direction: column; gap: 0.75rem; }
+.connector button.danger { margin-left: 0; }
+.calendars { list-style: none; margin: 0; padding: 0; }
+.calendars li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; padding: 0.4rem 0; border-top: 1px solid var(--border); }
+.calendar-name { flex: 1; min-width: 8rem; display: flex; align-items: center; gap: 0.5rem; }
+.calendar-color { flex-shrink: 0; width: 0.7rem; height: 0.7rem; border-radius: 50%; }
+.calendars .checkbox { align-items: center; gap: 0.35rem; }
+.calendars .checkbox input { margin: 0; }
 
 .compaction { color: var(--muted); font-size: 0.85rem; }
 .compaction summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; list-style: none; }

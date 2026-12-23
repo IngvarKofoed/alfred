@@ -20,7 +20,7 @@ export function isRiskLevel(v: unknown): v is RiskLevel {
   return typeof v === 'string' && (RISK_LEVELS as readonly string[]).includes(v);
 }
 
-type Entry = {
+export type RiskEntry = {
   /** The default level, shown in settings: the lowest the tool ever has. */
   level: RiskLevel;
   describe: string;
@@ -30,7 +30,9 @@ type Entry = {
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 
-/** Every Alfred tool. A tool missing here counts as consequential. */
+type Entry = RiskEntry;
+
+/** Every Alfred tool, plus the tools of registered connectors. A tool missing here counts as consequential. */
 export const TOOL_RISK: Record<string, Entry> = {
   fetch_page: { level: 'read', describe: 'Reads a web page.' },
   search_history: { level: 'read', describe: 'Searches the conversation history.' },
@@ -52,12 +54,41 @@ export const PROVIDER_TOOLS: Record<string, { describe: string }> = {
   url_context: { describe: 'Reads web pages (run by Google, can\'t require approval).' },
 };
 
-export type ToolInfo = { name: string; level: RiskLevel; description: string; gateable: boolean };
+/** Which connector each connector tool belongs to (docs/specs/2026-12-23-connectors.md). */
+const TOOL_CONNECTOR: Record<string, string> = {};
+
+/**
+ * Adds a connector's tools to the registry. Throws on a name that is taken, or one that doesn't
+ * start with the connector's kind: renaming a tool later would orphan its overrides and approvals.
+ */
+export function addConnectorRisk(kind: string, entries: Record<string, RiskEntry>): void {
+  for (const name of Object.keys(entries)) {
+    if (!name.startsWith(`${kind}_`)) throw new Error(`Connector tool ${name} must start with "${kind}_".`);
+    if (Object.hasOwn(TOOL_RISK, name) || Object.hasOwn(PROVIDER_TOOLS, name)) throw new Error(`Duplicate tool name ${name} (connector ${kind}).`);
+  }
+  for (const [name, e] of Object.entries(entries)) {
+    TOOL_RISK[name] = e;
+    TOOL_CONNECTOR[name] = kind;
+  }
+}
+
+/** The connector kind a tool belongs to, if it is a connector tool. */
+export function connectorKindOf(toolName: string): string | undefined {
+  return Object.hasOwn(TOOL_CONNECTOR, toolName) ? TOOL_CONNECTOR[toolName] : undefined;
+}
+
+export type ToolInfo = { name: string; level: RiskLevel; description: string; gateable: boolean; connector?: string };
 
 /** The registry for the settings UI (`GET /api/tools`). */
 export function toolList(): ToolInfo[] {
   return [
-    ...Object.entries(TOOL_RISK).map(([name, e]) => ({ name, level: e.level, description: e.describe, gateable: true })),
+    ...Object.entries(TOOL_RISK).map(([name, e]) => ({
+      name,
+      level: e.level,
+      description: e.describe,
+      gateable: true,
+      ...(TOOL_CONNECTOR[name] ? { connector: TOOL_CONNECTOR[name] } : {}),
+    })),
     ...Object.entries(PROVIDER_TOOLS).map(([name, e]) => ({ name, level: 'read' as const, description: e.describe, gateable: false })),
   ];
 }

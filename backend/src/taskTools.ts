@@ -94,6 +94,14 @@ export async function openTasks(agentId: string): Promise<Task[]> {
 export type TaskToolDeps = {
   /** Aborts the task's run in progress, if any (recorded as `stopped`). */
   stopRun: (taskId: string) => void;
+  /** Whether the answer has read private connector data: what it writes into a task is flagged. */
+  privateSeen?: () => boolean;
+  /**
+   * Called when list_tasks returns a task flagged `privateNotes`: its notes and instructions may
+   * hold private data and text a run read from others, so the answer locks down like after a
+   * private connector read (docs/specs/2026-12-23-connectors.md).
+   */
+  onPrivateRead?: () => void;
   now?: () => Date;
 };
 
@@ -114,6 +122,7 @@ export function chatTaskTools(agent: Pick<Agent, 'id'>, deps: TaskToolDeps): Too
           .from(tasks)
           .where(and(eq(tasks.agentId, agent.id), status ? eq(tasks.status, status) : undefined))
           .orderBy(tasks.createdAt);
+        if (rows.some((t) => t.privateNotes)) deps.onPrivateRead?.();
         const out = [];
         for (const t of rows) {
           const [last] = await db
@@ -164,6 +173,7 @@ export function chatTaskTools(agent: Pick<Agent, 'id'>, deps: TaskToolDeps): Too
             scheduleText: input.scheduleText.trim(),
             notes: input.notes ?? '',
             nextRunAt: checked.nextRunAt,
+            privateNotes: deps.privateSeen?.() ?? false,
           })
           .returning();
         return { task: describeTask(task!) };
@@ -194,7 +204,8 @@ export function chatTaskTools(agent: Pick<Agent, 'id'>, deps: TaskToolDeps): Too
             return { error: `You already have ${MAX_OPEN_TASKS} active or paused tasks. Cancel one first.` };
           }
         }
-        const updated = await applyPatch(task.id, checked.patch);
+        const wroteText = checked.patch.instructions !== undefined || checked.patch.notes !== undefined;
+        const updated = await applyPatch(task.id, { ...checked.patch, ...(wroteText && deps.privateSeen?.() ? { privateNotes: true } : {}) });
         if (checked.stopRun) deps.stopRun(task.id);
         return { task: describeTask(updated) };
       },
@@ -224,6 +235,8 @@ export type RunToolContext = {
   /** Set when the run changed its task's schedule. */
   state: { notifications: number; scheduleChanged: boolean };
   now?: () => Date;
+  /** Whether the run has read private connector data: notes it writes are flagged. */
+  privateSeen?: () => boolean;
 };
 
 /** The task tools a run gets: notify_user, and update_task/cancel_task on its own task. */
@@ -277,7 +290,8 @@ export function runTaskTools(ctx: RunToolContext): ToolSet {
         if (!task || task.id !== ctx.task.id) return { error: 'During a task run you can only change the task being run.' };
         const checked = checkUpdate(task, input as TaskUpdateInput & Record<string, unknown>, { kind: 'run', taskId: ctx.task.id }, now());
         if (checked.error !== undefined) return { error: checked.error };
-        const updated = await applyPatch(task.id, checked.patch);
+        const flag = checked.patch.notes !== undefined && ctx.privateSeen?.() ? { privateNotes: true } : {};
+        const updated = await applyPatch(task.id, { ...checked.patch, ...flag });
         if (checked.patch.schedule) ctx.state.scheduleChanged = true;
         return { task: describeTask(updated) };
       },
@@ -293,4 +307,25 @@ export function runTaskTools(ctx: RunToolContext): ToolSet {
       },
     }),
   };
+}
+
+/**
+ * The patch for the user's own edit of a task's instructions or notes. It leaves `privateNotes`
+ * alone: earlier runs' summaries may still carry private data; only Unlock clears it
+ * (docs/specs/2026-12-23-connectors.md).
+ */
+export function userEditPatch(input: { instructions?: string; notes?: string }): Partial<Task> {
+  return {
+    ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+    ...(input.notes !== undefined ? { notes: input.notes } : {}),
+  };
+}
+
+/**
+ * Unlocks a task the user has checked: clears `privateNotes` and starts a fresh history, so later
+ * runs don't see runs or notifications from before (docs/specs/2026-12-23-connectors.md).
+ */
+export async function unlockTask(id: string, now = new Date()): Promise<Task | undefined> {
+  const [task] = await db.update(tasks).set({ privateNotes: false, historyFrom: now, updatedAt: now }).where(eq(tasks.id, id)).returning();
+  return task;
 }

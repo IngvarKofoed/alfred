@@ -29,9 +29,9 @@
         const narrow = matchMedia('(max-width: 720px)');
         const dark = matchMedia('(prefers-color-scheme: dark)');
         const update = () => {
-          // Mirrors parseRoute in App.tsx: anything that isn't new or a/<id>… is home.
+          // Mirrors parseRoute in App.tsx: anything that isn't new, a/<id>… or agents/<id>… is home.
           const [p0, p1] = location.hash.replace(/^#\/?/, '').split('/');
-          const home = !(p0 === 'new' || (p0 === 'a' && p1));
+          const home = !(p0 === 'new' || ((p0 === 'a' || p0 === 'agents') && p1));
           const v = narrow.matches && home ? '--panel' : '--bg';
           meta.content = getComputedStyle(document.documentElement).getPropertyValue(v).trim();
         };

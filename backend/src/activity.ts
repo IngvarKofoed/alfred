@@ -5,6 +5,7 @@
  * reports search and page reading (docs/specs/2026-12-22-web-access.md).
  */
 import type { TextStreamPart, ToolSet } from 'ai';
+import { connectorOfTool } from './connectors/index.js';
 import type { ApprovalStatus } from './db/schema.js';
 import { summarize } from './risk.js';
 
@@ -15,7 +16,11 @@ export type MemoryActivityAction = 'view' | 'create' | 'str_replace' | 'insert' 
  * or compaction before the answer (docs/specs/2026-12-22-memory-and-compaction.md).
  */
 export type Activity = {
-  kind: 'search' | 'read' | 'memory' | 'history' | 'compact';
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector';
+  /** connector: what the call did, e.g. "Read calendar" (docs/specs/2026-12-23-connectors.md). */
+  label?: string;
+  /** connector: e.g. the dates read or the event's title. */
+  detail?: string;
   /** search, history: the query. */
   query?: string;
   /** read: the page. */
@@ -42,8 +47,16 @@ export type ApprovalPartData = {
   toolName: string;
   input: unknown;
   summary: string;
+  /** Facts a connector looked up for the card (docs/specs/2026-12-23-connectors.md). */
+  details?: Record<string, string> | null;
   status: ApprovalStatus;
   reason?: string | null;
+};
+
+/** What the gate decided about a call before asking: a connector's card, or its refusal. */
+export type CallNotes = {
+  card: (toolCallId: string) => { summary: string; details?: Record<string, string> } | undefined;
+  refusal: (toolCallId: string) => string | undefined;
 };
 
 export type ActivityPart = { type: 'data-activity'; id: string; data: Activity };
@@ -160,6 +173,7 @@ export class AnswerCollector {
     private readonly provider: string,
     private readonly emit: (part: LivePart) => void,
     initial: StoredPart[] = [],
+    private readonly notes?: CallNotes,
   ) {
     for (const p of initial) {
       if (p.type === 'data-sources') {
@@ -206,11 +220,16 @@ export class AnswerCollector {
       case 'tool-call': {
         const kind = classify(part.toolName);
         if (kind) this.upsert(part.toolCallId, { kind, ...fromInput(kind, part.input), state: 'running' });
+        else this.connectorRow(part.toolCallId, part.toolName, part.input, undefined, 'running');
         return;
       }
       case 'tool-result': {
         const kind = classify(part.toolName);
-        if (!kind) return;
+        if (!kind) {
+          const error = toolError(part.output);
+          this.connectorRow(part.toolCallId, part.toolName, part.input, part.output, error ? 'error' : 'done', error);
+          return;
+        }
         const found = kind === 'search' || kind === 'read' ? details(part.output) : {};
         const error = toolError(part.output);
         const prev = this.activities.get(part.toolCallId)?.data;
@@ -227,8 +246,11 @@ export class AnswerCollector {
         return;
       }
       case 'tool-approval-request': {
-        // Automatic decisions (e.g. a gated call in the memory flush, denied) aren't shown.
-        if (part.isAutomatic) return;
+        // Automatic decisions (e.g. a gated call in the memory flush, denied) aren't shown,
+        // except a connector's refusal (docs/specs/2026-12-23-connectors.md).
+        const refused = part.isAutomatic ? this.notes?.refusal(part.toolCall.toolCallId) : undefined;
+        if (part.isAutomatic && refused === undefined) return;
+        const card = this.notes?.card(part.toolCall.toolCallId);
         const p: ApprovalPart = {
           type: 'data-approval',
           id: part.approvalId,
@@ -236,8 +258,10 @@ export class AnswerCollector {
             approvalId: part.approvalId,
             toolName: part.toolCall.toolName,
             input: part.toolCall.input,
-            summary: summarize(part.toolCall.toolName, part.toolCall.input),
-            status: 'pending',
+            summary: card?.summary ?? summarize(part.toolCall.toolName, part.toolCall.input),
+            details: card?.details ?? null,
+            status: refused !== undefined ? 'refused' : 'pending',
+            ...(refused !== undefined ? { reason: refused } : {}),
           },
         };
         this.parts.push(p);
@@ -246,12 +270,15 @@ export class AnswerCollector {
       }
       case 'tool-output-denied': {
         const prev = this.activities.get(part.toolCallId);
-        if (prev) this.upsert(part.toolCallId, { ...prev.data, state: 'error', error: 'Not approved' });
+        if (prev) this.upsert(part.toolCallId, { ...prev.data, state: 'error', error: this.notes?.refusal(part.toolCallId) !== undefined ? 'Refused' : 'Not approved' });
         return;
       }
       case 'tool-error': {
         const kind = classify(part.toolName);
-        if (!kind) return;
+        if (!kind) {
+          this.connectorRow(part.toolCallId, part.toolName, part.input, undefined, 'error', errorText(part.error));
+          return;
+        }
         const prev = this.activities.get(part.toolCallId)?.data;
         this.upsert(part.toolCallId, { ...(prev ?? fromInput(kind, part.input)), kind, state: 'error', error: errorText(part.error) });
         return;
@@ -259,6 +286,14 @@ export class AnswerCollector {
       default:
         return;
     }
+  }
+
+  /** A connector call's row, when its connector describes it. */
+  private connectorRow(id: string, toolName: string, input: unknown, output: unknown, state: Activity['state'], error?: string): void {
+    const a = connectorOfTool(toolName)?.activity?.(toolName, asObject(input), output);
+    if (!a) return;
+    const prev = this.activities.get(id)?.data;
+    this.upsert(id, { kind: 'connector', label: a.label, detail: a.detail ?? prev?.detail, state, error });
   }
 
   /** Marks rows still running as stopped (the answer was aborted or failed). */

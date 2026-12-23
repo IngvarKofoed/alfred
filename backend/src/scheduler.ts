@@ -15,8 +15,10 @@ import {
   recoverApprovals,
   refreshApprovalParts,
   savePause,
+  saveRefused,
   setResumer,
 } from './approvals.js';
+import { answerPins, connectorDescriber, connectorFlags, connectorTools } from './connectors/connections.js';
 import { taskCostToday } from './cost.js';
 import { db } from './db/client.js';
 import type { StoredPart } from './activity.js';
@@ -626,13 +628,21 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   const earlierRuns = await db
     .select({ startedAt: taskRuns.startedAt, content: taskRuns.content })
     .from(taskRuns)
-    .where(and(eq(taskRuns.taskId, task.id), sql`${taskRuns.id} <> ${ctx.runId}`, sql`length(${taskRuns.content}) > 0`))
+    .where(
+      and(
+        eq(taskRuns.taskId, task.id),
+        sql`${taskRuns.id} <> ${ctx.runId}`,
+        sql`length(${taskRuns.content}) > 0`,
+        // After an unlock, history from before it isn't shown (docs/specs/2026-12-23-connectors.md).
+        task.historyFrom ? gte(taskRuns.startedAt, task.historyFrom) : undefined,
+      ),
+    )
     .orderBy(desc(taskRuns.startedAt))
     .limit(3);
   const earlierNotifications = await db
     .select({ createdAt: messages.createdAt, content: messages.content })
     .from(messages)
-    .where(and(eq(messages.taskId, task.id), isNotNull(messages.provider)))
+    .where(and(eq(messages.taskId, task.id), isNotNull(messages.provider), task.historyFrom ? gte(messages.createdAt, task.historyFrom) : undefined))
     .orderBy(desc(messages.createdAt))
     .limit(5);
 
@@ -640,8 +650,14 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   // A continued run uses the model and web setting it paused with.
   const runAgent = s ? { ...agent, provider: s.provider, model: s.model, level: s.level, webAccess: s.webAccess } : agent;
   const produced = { provider: runAgent.provider, model: runAgent.model, level: runAgent.level };
+  const untrusted = { seen: s?.untrustedSeen ?? false };
+  // A task whose notes or instructions were written after private data was read starts locked
+  // down, so it can't fetch before reading the calendar (docs/specs/2026-12-23-connectors.md).
+  const priv = { seen: s ? (s.privateSeen ?? false) : task.privateNotes };
+  const pinned = s ? (s.connections ?? []) : await answerPins(runAgent);
   const tools = mergeTools(
     toolsFor(runAgent),
+    connectorTools(agent.id, pinned, { untrusted, priv }),
     // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
     memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
@@ -650,12 +666,19 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
       runId: ctx.runId,
       state: ctx.state,
       now: ctx.now,
+      privateSeen: () => priv.seen,
       notify: async (message) => {
         await notify(agent, { message, taskId: task.id, produced, log: ctx.log });
       },
     }),
   );
-  const untrusted = { seen: s?.untrustedSeen ?? false };
+  const describe = connectorDescriber(agent.id, pinned);
+  // This run's summary and notifications are shown to the next run, like its notes: after private
+  // data the task is flagged, so the next run starts locked down (docs/specs/2026-12-23-connectors.md).
+  const flagHistory = async () => {
+    if (priv.seen) await db.update(tasks).set({ privateNotes: true }).where(eq(tasks.id, task.id));
+  };
+  const refusedAt = { agentId: agent.id, kind: 'task' as const, taskId: task.id, taskRunId: ctx.runId };
   const pause = async (o: Awaited<RunningAnswer['outcome']>, prompt: ModelMessage[], system: string, totals: Totals, steps: number) => {
     await savePause({
       agent,
@@ -674,6 +697,8 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
         level: runAgent.level,
         webAccess: runAgent.webAccess,
         untrustedSeen: untrusted.seen,
+        privateSeen: priv.seen,
+        connections: pinned,
         scheduled: ctx.scheduled,
         scheduleBefore: s?.scheduleBefore ?? task.schedule,
         scheduleChanged: ctx.state.scheduleChanged,
@@ -687,8 +712,10 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
 
   if (ctx.paused) {
     const p = ctx.paused;
-    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, signal: ctx.signal, log: ctx.log });
+    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, signal: ctx.signal, log: ctx.log });
     const o = await r.outcome;
+    await flagHistory();
+    await saveRefused(refusedAt, o.refused).catch((err) => ctx.log(err, 'saving refused calls failed'));
     const totals = { inputTokens: addTokens(p.inputTokens, o.inputTokens), outputTokens: addTokens(p.outputTokens, o.outputTokens), cost: addCost(p.cost, o.cost) };
     if (isPaused(o)) return pause(o, prompt, p.snapshot.system, totals, p.steps + o.steps);
     return { content: o.text, parts: o.parts, inputTokens: totals.inputTokens ?? undefined, outputTokens: totals.outputTokens ?? undefined, cost: totals.cost, error: o.error };
@@ -702,9 +729,14 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     tools,
     signal: ctx.signal,
     untrusted,
+    priv,
+    connectors: connectorFlags(pinned),
+    describe,
     log: ctx.log,
   });
   const o = await outcome;
+  await flagHistory();
+  await saveRefused(refusedAt, o.refused).catch((err) => ctx.log(err, 'saving refused calls failed'));
   if (isPaused(o)) {
     return pause(o, prompt, system, { inputTokens: o.inputTokens ?? null, outputTokens: o.outputTokens ?? null, cost: o.cost }, o.steps);
   }

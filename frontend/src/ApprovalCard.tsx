@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { api, type ApprovalData, type ApprovalStatus } from './api';
 
 type Props = ApprovalData & {
@@ -9,7 +9,7 @@ type Props = ApprovalData & {
 };
 
 /** One tool call that needs a decision, with its exact arguments. */
-export function ApprovalCard({ approvalId, toolName, input, summary, status, reason, origin, onDecided }: Props) {
+export function ApprovalCard({ approvalId, toolName, input, summary, details, status, reason, origin, onDecided }: Props) {
   const [why, setWhy] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -37,6 +37,16 @@ export function ApprovalCard({ approvalId, toolName, input, summary, status, rea
         <span>{summary}</span>
         <code className="badge">{toolName}</code>
       </div>
+      {details && Object.keys(details).length > 0 && (
+        <dl className="approval-details">
+          {Object.entries(details).map(([key, value]) => (
+            <Fragment key={key}>
+              <dt>{key}</dt>
+              <dd>{value}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
       <pre tabIndex={0}>{JSON.stringify(input, null, 2)}</pre>
       {shown.status === 'pending' ? (
         <div className="approval-actions">
@@ -79,5 +89,7 @@ function outcome(status: Exclude<ApprovalStatus, 'pending'>, reason?: string | n
       return 'Done';
     case 'failed':
       return reason ? `Failed: ${reason}` : 'Failed';
+    case 'refused':
+      return reason ? `Refused: ${reason}` : 'Refused';
   }
 }

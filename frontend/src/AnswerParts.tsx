@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import type { Activity, ApprovalData, ChatMessage, Source } from './api';
 import { ApprovalCard } from './ApprovalCard';
@@ -119,6 +119,7 @@ function ActivityLabel({ activity }: { activity: Activity }) {
   if (kind === 'history') {
     return around ? <>Read earlier messages</> : <Detail label="Searched history">{query}</Detail>;
   }
+  if (kind === 'connector') return <Detail label={activity.label ?? 'Used a connector'}>{activity.detail}</Detail>;
   if (kind === 'search') return <Detail label="Searched">{query}</Detail>;
   return <Detail label="Read">{url && <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>}</Detail>;
 }
@@ -144,8 +145,28 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
   );
 }
 
+/** Set inside a markdown link, where an image can't become a second link. */
+const InLink = createContext(false);
+
+/**
+ * Stands in for every markdown image. Images are never loaded: fetching one sends its URL,
+ * which could carry private data, with no tool call to approve.
+ */
+function ImageLink({ src, alt }: { src?: string; alt?: string }) {
+  const inLink = useContext(InLink);
+  const label = alt || 'image';
+  const text = src ? `${label} (${src})` : label;
+  if (inLink || !src) return <>{text}</>;
+  return <ExternalLink href={src}>{text}</ExternalLink>;
+}
+
 const markdownComponents: Components = {
-  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+  a: ({ node: _node, ...props }) => (
+    <InLink value={true}>
+      <a {...props} target="_blank" rel="noopener noreferrer" />
+    </InLink>
+  ),
+  img: ({ src, alt }) => <ImageLink src={typeof src === 'string' ? src : undefined} alt={alt} />,
 };
 
 function parseUrl(url: string): URL | undefined {

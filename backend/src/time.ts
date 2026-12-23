@@ -116,3 +116,19 @@ export function parseTimestamp(text: string, tz: string = timeZone): Date | unde
   if (check.getUTCDate() !== d) return undefined;
   return zonedTime(y, mo, d, h, mi, sec, tz);
 }
+
+const pad = (n: number, w = 2) => String(Math.abs(n)).padStart(w, '0');
+
+/** An instant as ISO 8601 with the offset of `tz`, e.g. `2027-01-07T14:00:00+01:00`. */
+export function isoInZone(date: Date, tz: string = timeZone): string {
+  const w = wallClock(date, tz);
+  const off = Math.round(offsetAt(date.getTime(), tz) / 60_000);
+  const sign = off < 0 ? '-' : '+';
+  return `${w.y}-${pad(w.mo)}-${pad(w.d)}T${pad(w.h)}:${pad(w.mi)}:${pad(w.s)}${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
+}
+
+/** The local calendar date of an instant in `tz`, as `YYYY-MM-DD`. */
+export function localDateOf(date: Date, tz: string = timeZone): string {
+  const w = wallClock(date, tz);
+  return `${w.y}-${pad(w.mo)}-${pad(w.d)}`;
+}

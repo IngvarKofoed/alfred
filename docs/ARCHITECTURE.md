@@ -10,6 +10,7 @@ Ubuntu Host
 │   │   ├── Agent Runner (BullMQ workers)
 │   │   ├── Scheduler
 │   │   ├── Tool Manager / Approval Gate
+│   │   ├── Connector registry
 │   │   ├── Memory Service
 │   │   ├── Budget Manager
 │   │   ├── Browser Control Lease
@@ -42,6 +43,7 @@ A Node.js/TypeScript (Fastify) service responsible for:
 - each agent's conversation, context management and long-term memory
 - scheduling and running background tasks
 - tools, MCP integrations, permissions and approvals
+- the connector registry: the outside services agents connect to, and their tools (§5)
 - provisioning and controlling execution environments
 - notifications, activity logs and cost tracking
 
@@ -123,6 +125,16 @@ For browser actions, the agent must declare intent before actions that look cons
 
 - Tool results from the web, email or files are wrapped as **untrusted data** in the model context, with a system instruction that text inside them is never an instruction.
 - The system prompt tells the agent to stop and ask the user when content asks it to do something outside the current task.
+
+### Connectors and credentials
+
+A **connector** links one agent to one outside service ([connectors spec](specs/2026-12-23-connectors.md)). It is a TypeScript interface in the backend (`backend/src/connectors/types.ts`), and the registry (`backend/src/connectors/index.ts`) lists the connectors Alfred has. A **connection** is one agent's account on a connector, at most one per agent and connector, entered in that agent's settings.
+
+- **Tools.** Each connector declares its tools and their risk levels. The registry adds them to the tool registry, so overrides, the approval gate and the Tool permissions list treat them like built-in tools. Tool names start with the connector's kind, and a duplicate name stops startup. An agent's tools are its built-in tools plus those of its connections.
+- **Credentials** are one JSON object per connection, encrypted with AES-256-GCM. The key comes from `ALFRED_SECRET_KEY` or `data/secret.key` (created with mode 0600), never from the database. They are decrypted only inside the backend, for the connector's call, and never enter a prompt, a tool result or an API response.
+- **Cards from facts, not words.** Before a gated connector call pauses, the connector's `describeCall()` looks up the real target itself and returns the approval card (a summary and details computed in code) or a refusal. A refused call never pauses and sends no push; the model gets the denial with the reason, and the approval is stored as `refused`.
+- **Untrusted and private results.** A connector declares whether its results are `untrusted` (written by others, like calendar invitations) and `private` (the user's data). Untrusted results count like web content for the memory guard. Once a private result has reached the model, the rest of that answer or task run has no provider web search or `urlContext`, and `fetch_page` is `consequential`. In chat, after untrusted or private connector content (web content alone doesn't count), `create_task` and `update_task` are `consequential`. A task whose instructions or notes were written after private data, or whose run read private data (its summary reaches the next run), starts its next run locked down; `list_tasks` returning such a task locks a chat answer down too. The user unlocks it in the Tasks panel, which also starts its run history afresh. Markdown images in answers are shown as links and never loaded.
+- **Broken connections.** A login refusal sets the connection to `reconnect` and sends one push; a network error sets `unreachable`. The tools stay, and return a clear error the agent relays.
 
 ### Credentials and accounts
 
@@ -209,7 +221,7 @@ A responsive React/TypeScript (Vite) PWA with:
 
 ## 10. Persistence and scheduling
 
-- **PostgreSQL with pgvector**, accessed through Drizzle: agents, messages (one conversation per agent), run and step state, memory, approvals, activity log, cost records, push subscriptions.
+- **PostgreSQL with pgvector**, accessed through Drizzle: agents, messages (one conversation per agent), run and step state, memory, approvals, activity log, cost records, push subscriptions, connections (connector accounts per agent, credentials encrypted with a key kept outside the database).
 - **Redis with BullMQ**: step jobs, scheduled (repeatable) tasks, per-agent concurrency and retries.
   - Until BullMQ is added, scheduled tasks run from a loop in the backend that reads due tasks from Postgres (see changelog `scheduled-tasks`). All task state is in Postgres, so the move to BullMQ changes the runner, not the data.
 - **Docker volumes**: per-agent browser profile and workspace.
