@@ -242,6 +242,8 @@ export type PausedSnapshot = {
   connectorSeen?: boolean;
   /** The connections whose tools the answer had, so a resume defines the same tools. */
   connections?: { kind: string; account: string }[];
+  /** The answer had the workspace tools (docs/specs/2026-12-23-agent-computers.md): a resume defines them again, with 50 steps. */
+  computer?: boolean;
   /** Task runs: what the scheduler needs when the run ends. */
   scheduled?: boolean;
   scheduleBefore?: Schedule;
@@ -347,7 +349,37 @@ export const connections = pgTable(
   (t) => [uniqueIndex('connections_agent_kind_idx').on(t.agentId, t.kind)],
 );
 
+export type ComputerStatus = 'creating' | 'running' | 'stopped' | 'error';
+
+/**
+ * An agent's computer (docs/specs/2026-12-23-agent-computers.md): its container, network and
+ * workspace volume, all named after the agent. At most one per agent.
+ */
+export const agentComputers = pgTable('agent_computers', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  /** The user turned the computer on: the agent gets the workspace tools. */
+  enabled: boolean('enabled').notNull().default(false),
+  status: text('status', { enum: ['creating', 'running', 'stopped', 'error'] }).notNull().default('stopped'),
+  error: text('error'),
+  containerId: text('container_id'),
+  /** The agent network's subnet, `10.213.N.0/24`; kept while the row exists. */
+  subnet: text('subnet').notNull().unique(),
+  /**
+   * The execution service's bearer token. Not encrypted: it opens only this container's own
+   * execution service, which only the backend can reach.
+   */
+  token: text('token').notNull(),
+  /** Private data was written to the workspace: every list, read and exec counts as reading private data. */
+  workspacePrivate: boolean('workspace_private').notNull().default(false),
+  workspaceLockedAt: timestamp('workspace_locked_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Agent = typeof agents.$inferSelect;
+export type AgentComputer = typeof agentComputers.$inferSelect;
 export type Connection = typeof connections.$inferSelect;
 export type PausedAnswer = typeof pausedAnswers.$inferSelect;
 export type Approval = typeof approvals.$inferSelect;

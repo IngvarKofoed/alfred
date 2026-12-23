@@ -9,6 +9,7 @@ import {
   type RiskLevel,
   type Tool,
 } from './api';
+import { Computer } from './Computer';
 import { Connectors } from './connectors/Connectors';
 import { ModelPicker } from './ModelPicker';
 import { noTasksText } from './tasks';
@@ -125,7 +126,7 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
     </div>
   );
 
-  // Connectors save on their own and have their own forms, so they sit outside the agent's form.
+  // The computer and connectors save on their own and have their own controls, so they sit outside the agent's form.
   return (
     <div className="settings">
       <form className="settings-form" onSubmit={submit}>
@@ -212,6 +213,7 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
           )}
         </div>
       </form>
+      {agent && <Computer key={agent.id} agent={agent} />}
       {agent && <Connectors agent={agent} connectors={connectors} error={connectorsError} />}
     </div>
   );

@@ -66,6 +66,8 @@ Run states: `queued → running → (awaiting_approval | awaiting_user | paused_
 
 Each agent has a dedicated, persistent Docker container acting as its personal Linux computer:
 
+> **First version: code only** ([agent computers spec](specs/2026-12-23-agent-computers.md)). The container has Bash, Python, Node.js and Git, the execution service and the workspace volume, but no Chromium, Xvfb, Openbox or noVNC yet; those join the same container later. It's created when the user turns the agent's computer on (off by default), from fixed config built in code: `runsc`, user 1000, `cap_drop: ALL`, `no-new-privileges`, 2 CPUs, 2 GB, 512 processes, `HOME=/workspace/.home`. The backend reaches the execution service at the container's fixed address on its network (`10.213.N.2:7000`), with a per-container bearer token, and starts enabled containers at boot. Reset recreates the container and keeps the workspace. When a command ends, times out or is cancelled, the execution service kills every process in the container except itself, so nothing runs in the background, and commands run one at a time. The per-agent domain allowlist isn't built.
+
 - Chromium with a persistent profile, started **headful** on Xvfb with `--remote-debugging-port`
 - Xvfb virtual display and Openbox window manager
 - x11vnc and noVNC for remote viewing and control
@@ -81,7 +83,7 @@ Containers can be restarted or recreated without affecting the agent runtime. Th
 
 - **gVisor runtime.** Agent containers run with `runtime: runsc`. Chromium plus an arbitrary shell is a large attack surface, and gVisor adds a user-space kernel between the container and the host.
 - **No access to core services.** Each agent's container sits on its own Docker network. It cannot reach Postgres, Redis, the backend's internal API, the host or other agents. Only the backend can reach the container's execution service.
-- **Outbound network policy.** By default, containers get internet access but are blocked from private ranges (LAN, Tailscale range, host). A per-agent domain allowlist can optionally restrict outbound traffic further. This is enforced on the host (iptables/nftables on the agent network) or through an egress proxy.
+- **Outbound network policy.** By default, containers get internet access but are blocked from private ranges (LAN, Tailscale range, host). Each agent network gets a `/24` from `10.213.0.0/16`, allocated by the backend; `scripts/setup-host.sh` installs rules in `DOCKER-USER` (new connections from that range to RFC 1918, `100.64.0.0/10` and link-local are dropped) and `INPUT` (every new connection from that range to the host itself is dropped), kept by a systemd unit. Containers use public DNS resolvers. A per-agent domain allowlist can optionally restrict outbound traffic further. This is enforced on the host (iptables/nftables on the agent network) or through an egress proxy.
 - **Least privilege.** Containers run as a non-root user, with no added capabilities and `no-new-privileges`.
 
 ### Docker socket proxy
@@ -134,6 +136,7 @@ A **connector** links one agent to one outside service ([connectors spec](specs/
 - **Settings and credentials.** A connection's non-secret `settings` (the Apple ID, mail server names, ports and addresses) are stored readable and returned by the API, so the settings can show them ([email connector spec](specs/2026-12-23-email-connector.md)). Only the user changes them, and every change re-tests the login before it is stored. The **credentials**, only the secrets (the password), are one JSON object per connection, encrypted with AES-256-GCM. The key comes from `ALFRED_SECRET_KEY` or `data/secret.key` (created with mode 0600), never from the database. They are decrypted only inside the backend, for the connector's call, and never enter a prompt, a tool result or an API response.
 - **Cards from facts, not words.** Before a gated connector call pauses, the connector's `describeCall()` looks up the real target itself and returns the approval card (a summary and details computed in code) or a refusal. A refused call never pauses and sends no push; the model gets the denial with the reason, and the approval is stored as `refused`.
 - **Untrusted and private results.** A connector declares whether its results are `untrusted` (written by others, like calendar invitations) and `private` (the user's data). Untrusted results count like web content for the memory guard. Once a private result has reached the model, the rest of that answer or task run has no provider web search or `urlContext`, and `fetch_page` is `consequential`. In chat, after untrusted or private connector content (web content alone doesn't count), `create_task` and `update_task` are `consequential`. A task whose instructions or notes were written after private data, or whose run read private data (its summary reaches the next run), starts its next run locked down; `list_tasks` returning such a task locks a chat answer down too. The user unlocks it in the Tasks panel, which also starts its run history afresh. Markdown images in answers are shown as links and never loaded.
+- **The computer** ([agent computers spec](specs/2026-12-23-agent-computers.md)). `workspace_exec` and `workspace_read` results are untrusted, like web content. Once private data has reached the model, `workspace_exec` is `consequential` for the rest of that answer or run (raised in `runner.ts` `levelOf`, next to `fetch_page`); its card shows the exact command and working directory. A `workspace_write` or `workspace_exec` while private data has been seen locks the workspace (`workspacePrivate`, `workspaceLockedAt`): from then on every workspace list, read or exec sets the private flag before it runs, and every exec is gated before it runs, even as the first call of a fresh answer. The user unlocks it in the Computer section, which first lists the files changed since the lock and offers to delete them.
 - **Broken connections.** A login refusal sets the connection to `reconnect` and sends one push; a network error sets `unreachable`. The tools stay, and return a clear error the agent relays.
 
 ### Credentials and accounts
@@ -178,7 +181,7 @@ An agent's single conversation never ends, so it would exceed the context window
 - Before each chat answer, the prompt size is estimated from the last answer's recorded prompt size. When it passes 70% of the model's context window (`contextWindow` in `config/models.json`) or 100,000 tokens, whichever is lower, the memory flush runs and older turns are summarized with the agent's own model, keeping the most recent turns (20% of the window or 20,000 tokens, at least 4 messages) word for word.
 - The model then sees the latest summary as the first user turn, followed only by later messages.
 - The full history always stays in Postgres and in the chat. Compaction only affects what is sent to the model.
-- **Not built:** truncating large tool results inside a long run to an artifact reference. Tool outputs aren't stored in the history, and one answer is capped at 20 steps.
+- **Not built:** truncating large tool results inside a long run to an artifact reference. Tool outputs aren't stored in the history, and one answer is capped at 20 steps (50 with the computer on).
 
 ## 7. Notifications
 
@@ -199,7 +202,7 @@ Proactive agents can quietly use a lot of tokens. Every agent has enforced limit
 |---|---|---|
 | Daily cost per agent | configurable, default $10 | runs move to `paused_budget`; notify user |
 | Monthly cost for the whole platform | configurable | all agents pause; notify user |
-| Max steps per run | default 200 | run stops and asks the user whether to continue |
+| Max steps per run | default 200 (built: 20 per answer or task run, 50 when the agent's computer is on) | run stops and asks the user whether to continue |
 | Max wall-clock time per run | e.g. 30 min | same as above |
 | Loop detection | the same tool call with the same arguments N times in a row (e.g. 3) | run stops and the user is notified |
 

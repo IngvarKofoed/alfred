@@ -5,6 +5,7 @@
  * reports search and page reading (docs/specs/2026-12-22-web-access.md).
  */
 import type { TextStreamPart, ToolSet } from 'ai';
+import { isWorkspaceTool, workspaceActivity } from './computer/workspace.js';
 import { connectorOfTool } from './connectors/index.js';
 import type { ApprovalStatus } from './db/schema.js';
 import { summarize } from './risk.js';
@@ -16,11 +17,16 @@ export type MemoryActivityAction = 'view' | 'create' | 'str_replace' | 'insert' 
  * or compaction before the answer (docs/specs/2026-12-22-memory-and-compaction.md).
  */
 export type Activity = {
-  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector';
-  /** connector: what the call did, e.g. "Read calendar" (docs/specs/2026-12-23-connectors.md). */
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer';
+  /**
+   * connector: what the call did, e.g. "Read calendar" (docs/specs/2026-12-23-connectors.md).
+   * computer: `Ran`, `Wrote`, `Read` or `Listed` (docs/specs/2026-12-23-agent-computers.md).
+   */
   label?: string;
-  /** connector: e.g. the dates read or the event's title. */
+  /** connector: e.g. the dates read or the event's title. computer: the path, or the command's first 80 characters. */
   detail?: string;
+  /** computer, Ran: the command's exit code. */
+  exitCode?: number;
   /** search, history: the query. */
   query?: string;
   /** read: the page. */
@@ -218,12 +224,21 @@ export class AnswerCollector {
         if (part.sourceType === 'url') this.emittedSources.push({ url: part.url, title: part.title });
         return;
       case 'tool-call': {
+        if (isWorkspaceTool(part.toolName)) {
+          this.computerRow(part.toolCallId, part.toolName, part.input, undefined, 'running');
+          return;
+        }
         const kind = classify(part.toolName);
         if (kind) this.upsert(part.toolCallId, { kind, ...fromInput(kind, part.input), state: 'running' });
         else this.connectorRow(part.toolCallId, part.toolName, part.input, undefined, 'running');
         return;
       }
       case 'tool-result': {
+        if (isWorkspaceTool(part.toolName)) {
+          const error = toolError(part.output);
+          this.computerRow(part.toolCallId, part.toolName, part.input, part.output, error ? 'error' : 'done', error);
+          return;
+        }
         const kind = classify(part.toolName);
         if (!kind) {
           const error = toolError(part.output);
@@ -274,6 +289,10 @@ export class AnswerCollector {
         return;
       }
       case 'tool-error': {
+        if (isWorkspaceTool(part.toolName)) {
+          this.computerRow(part.toolCallId, part.toolName, part.input, undefined, 'error', errorText(part.error));
+          return;
+        }
         const kind = classify(part.toolName);
         if (!kind) {
           this.connectorRow(part.toolCallId, part.toolName, part.input, undefined, 'error', errorText(part.error));
@@ -294,6 +313,13 @@ export class AnswerCollector {
     if (!a) return;
     const prev = this.activities.get(id)?.data;
     this.upsert(id, { kind: 'connector', label: a.label, detail: a.detail ?? prev?.detail, state, error });
+  }
+
+  /** A workspace call's row: "Ran: <command> — exit N", "Wrote: <path>", … */
+  private computerRow(id: string, toolName: string, input: unknown, output: unknown, state: Activity['state'], error?: string): void {
+    const a = workspaceActivity(toolName, asObject(input), output);
+    if (!a) return;
+    this.upsert(id, { kind: 'computer', label: a.label, detail: a.detail, exitCode: a.exitCode, state, error });
   }
 
   /** Marks rows still running as stopped (the answer was aborted or failed). */

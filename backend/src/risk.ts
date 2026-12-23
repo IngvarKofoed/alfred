@@ -4,6 +4,7 @@
  * `toolRisk` can only raise a level. A `consequential` call never runs without the user's
  * approval. The level is computed in code at call time, so nothing the model reads can lower it.
  */
+import { summarizeWorkspace } from './computer/workspace.js';
 import type { Agent, RiskLevel } from './db/schema.js';
 
 export type { RiskLevel };
@@ -46,6 +47,12 @@ export const TOOL_RISK: Record<string, Entry> = {
   update_task: { level: 'write-local', describe: 'Changes a scheduled task (schedule, notes, pause, resume).' },
   cancel_task: { level: 'write-local', describe: 'Cancels a scheduled task.' },
   notify_user: { level: 'write-local', describe: 'Sends you a message and push notification from a task run.' },
+  // The computer (docs/specs/2026-12-23-agent-computers.md). After private data, workspace_exec is
+  // consequential: that raise is in runner.ts levelOf, with the other lockdown levels.
+  workspace_list: { level: 'read', describe: 'Lists a directory in its computer\'s workspace.' },
+  workspace_read: { level: 'read', describe: 'Reads a file in its computer\'s workspace.' },
+  workspace_write: { level: 'write-local', describe: 'Writes a file in its computer\'s workspace.' },
+  workspace_exec: { level: 'write-local', describe: 'Runs a shell command on its computer; needs approval after private data was read.' },
 };
 
 /** Tools the provider runs itself: always `read`, never gated; only web access turns them off. */
@@ -155,6 +162,6 @@ export function summarize(toolName: string, input: unknown): string {
       return `Change memory file ${path} (${cmd})`;
     }
     default:
-      return `Use the tool ${toolName}`;
+      return summarizeWorkspace(toolName, input) ?? `Use the tool ${toolName}`;
   }
 }

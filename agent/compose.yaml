@@ -1,0 +1,58 @@
+# Agent computers (docs/specs/2026-12-23-agent-computers.md), kept apart from the main
+# docker-compose.yml so it needs no .env. From this folder:
+#   sudo docker compose up -d socket-proxy   # the backend's only way to Docker
+#   sudo docker compose build agent-image    # the image every agent container runs
+name: alfred-agent-infra
+
+services:
+  # The backend's only way to Docker: containers, networks, volumes and images; exec, build,
+  # swarm, secrets, plugins and system are denied. Localhost only; the backend on the host uses
+  # DOCKER_HOST=tcp://127.0.0.1:2375. Known gap: the proxy filters endpoints, not request bodies
+  # (POST=1 also allows image pulls and container archive uploads); the backend builds container
+  # configs in code from fixed values.
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:2375:2375"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      CONTAINERS: 1
+      NETWORKS: 1
+      VOLUMES: 1
+      IMAGES: 1
+      POST: 1
+      # Start, stop and restart are container endpoints; set for proxy versions that gate them separately.
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      # Health and version checks (read-only).
+      PING: 1
+      VERSION: 1
+      EVENTS: 0
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EXEC: 0
+      GRPC: 0
+      INFO: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+
+  # The agent computer image. Never started by `up`, never built by the backend.
+  agent-image:
+    image: alfred-agent:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Built, never run: agent containers are created by the backend.
+    scale: 0

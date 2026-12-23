@@ -18,6 +18,7 @@ import {
 } from './approvals.js';
 import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
 import { compact } from './compaction.js';
+import { ComputerError, computers, createComputerManager, LONG_ACTIONS, setComputerManager } from './computer/manager.js';
 import {
   connect,
   ConnectionApiError,
@@ -59,6 +60,7 @@ const scheduler = createScheduler({ log: appLog });
 configureChat({ stopRun: (id) => void scheduler.stopTask(id).catch((err) => appLog(err, 'stopping a task run failed')), log: appLog });
 setApprovalLog(appLog);
 setConnectionLog(appLog);
+setComputerManager(createComputerManager({ log: appLog }));
 
 const agentInput = z.object({
   name: z.string().trim().min(1).max(100),
@@ -114,6 +116,7 @@ function checkSelection(provider: string, model: string, level: string): string 
 
 app.setErrorHandler((err, _req, reply) => {
   if (err instanceof ModelSelectionError || err instanceof BadRequest) return badRequest(reply, err.message);
+  if (err instanceof ComputerError) return reply.code(err.code).send({ error: err.message });
   if (err instanceof ConnectionApiError) {
     return reply.code(err.code).send({ error: err.message, ...(err.status ? { status: err.status } : {}) });
   }
@@ -184,6 +187,8 @@ app.delete<{ Params: { id: string } }>('/api/agents/:id', async (req, reply) => 
   // Don't keep generating (and paying for) an answer nobody can see.
   running.get(agent.id)?.abort();
   await scheduler.stopAgent(agent.id);
+  // Its container, network and workspace volume (docs/specs/2026-12-23-agent-computers.md).
+  await computers.current.remove(agent.id);
   await db.delete(agents).where(eq(agents.id, agent.id));
   return reply.code(204).send();
 });
@@ -546,6 +551,43 @@ app.delete<{ Params: { id: string; kind: string } }>('/api/agents/:id/connection
 });
 
 // ---------------------------------------------------------------------------
+// The agent's computer (docs/specs/2026-12-23-agent-computers.md)
+
+app.get<{ Params: { id: string } }>('/api/agents/:id/computer', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  return computers.current.state(agent.id);
+});
+
+/** The files changed since the workspace was locked, for the Unlock dialog. */
+app.get<{ Params: { id: string } }>('/api/agents/:id/computer/locked-files', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  try {
+    return await computers.current.lockedFiles(agent.id);
+  } catch (err) {
+    if (err instanceof ComputerError) throw err;
+    return reply.code(502).send({ error: `Couldn't list the files: ${errorText(err)}` });
+  }
+});
+
+const computerAction = z.object({ action: z.enum(['enable', 'disable', 'restart', 'reset', 'delete-workspace', 'unlock', 'unlock-delete']) });
+
+/** Long actions (enable, restart, reset, delete-workspace) answer 202 with status `creating`; the UI polls. */
+app.post<{ Params: { id: string } }>('/api/agents/:id/computer', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  const { action } = computerAction.parse(req.body);
+  try {
+    const state = await computers.current.act(agent.id, action);
+    return reply.code(LONG_ACTIONS.includes(action) ? 202 : 200).send(state);
+  } catch (err) {
+    if (err instanceof ComputerError) throw err;
+    return reply.code(502).send({ error: errorText(err) });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Tool risk and approvals (docs/specs/2026-12-22-tool-risk-and-approvals.md)
 
 app.get('/api/tools', async () => toolList());
@@ -604,6 +646,8 @@ const port = Number(process.env.PORT ?? 3000);
 // Docker needs 0.0.0.0; the dev script sets HOST=127.0.0.1 so only Vite can reach it.
 await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 await scheduler.start();
+// Starts the containers of agents whose computer is on; in the background, never throws.
+void computers.current.startAll().catch((err) => appLog(err, 'starting agent computers failed'));
 
 let shuttingDown = false;
 async function shutdown(signal: string) {

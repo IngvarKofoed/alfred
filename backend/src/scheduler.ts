@@ -18,6 +18,7 @@ import {
   saveRefused,
   setResumer,
 } from './approvals.js';
+import { computerOn, withExecCard, workspaceGate, workspaceTools } from './computer/tools.js';
 import { answerPins, connectorDescriber, connectorFlags, connectorTools } from './connectors/connections.js';
 import { taskCostToday } from './cost.js';
 import { db } from './db/client.js';
@@ -661,9 +662,11 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   // down, so it can't fetch before reading the calendar (docs/specs/2026-12-23-connectors.md).
   const priv = { seen: s ? (s.privateSeen ?? false) : task.privateNotes };
   const pinned = s ? (s.connections ?? []) : await answerPins(runAgent);
+  const computer = s ? (s.computer ?? false) : await computerOn(runAgent);
   const tools = mergeTools(
     toolsFor(runAgent),
     connectorTools(agent.id, pinned, { untrusted, priv }),
+    computer ? workspaceTools(agent.id, { untrusted, priv }) : undefined,
     // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
     memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
@@ -678,7 +681,8 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
       },
     }),
   );
-  const describe = connectorDescriber(agent.id, pinned);
+  const describe = withExecCard(connectorDescriber(agent.id, pinned));
+  const gate = computer ? workspaceGate(agent.id) : undefined;
   // This run's summary and notifications are shown to the next run, like its notes: after private
   // data the task is flagged, so the next run starts locked down (docs/specs/2026-12-23-connectors.md).
   const flagHistory = async () => {
@@ -705,6 +709,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
         untrustedSeen: untrusted.seen,
         privateSeen: priv.seen,
         connections: pinned,
+        computer,
         scheduled: ctx.scheduled,
         scheduleBefore: s?.scheduleBefore ?? task.schedule,
         scheduleChanged: ctx.state.scheduleChanged,
@@ -718,7 +723,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
 
   if (ctx.paused) {
     const p = ctx.paused;
-    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, signal: ctx.signal, log: ctx.log });
+    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, signal: ctx.signal, log: ctx.log });
     const o = await r.outcome;
     await flagHistory();
     await saveRefused(refusedAt, o.refused).catch((err) => ctx.log(err, 'saving refused calls failed'));
@@ -738,6 +743,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     priv,
     connectors: connectorFlags(pinned),
     describe,
+    computer: gate,
     log: ctx.log,
   });
   const o = await outcome;

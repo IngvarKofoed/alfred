@@ -119,6 +119,17 @@ function ActivityLabel({ activity }: { activity: Activity }) {
   if (kind === 'history') {
     return around ? <>Read earlier messages</> : <Detail label="Searched history">{query}</Detail>;
   }
+  if (kind === 'computer') {
+    const { label, detail, exitCode } = activity;
+    return (
+      <>
+        <Detail label={label ?? 'Used the computer'}>{detail}</Detail>
+        {typeof exitCode === 'number' && (
+          <span className={exitCode === 0 ? undefined : 'activity-exit-failed'}> — exit {exitCode}</span>
+        )}
+      </>
+    );
+  }
   if (kind === 'connector') return <Detail label={activity.label ?? 'Used a connector'}>{activity.detail}</Detail>;
   if (kind === 'search') return <Detail label="Searched">{query}</Detail>;
   return <Detail label="Read">{url && <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>}</Detail>;

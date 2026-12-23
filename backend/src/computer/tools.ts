@@ -1,0 +1,174 @@
+/**
+ * The four workspace tools (docs/specs/2026-12-23-agent-computers.md). They call the container's
+ * execution service, and set and check the workspace taint:
+ * - list, read and exec in a locked workspace set `privateSeen` before they run (file names can
+ *   carry data too); exec is also gated before it runs, in runner.ts `levelOf`;
+ * - a write or exec while `privateSeen` is set locks the workspace;
+ * - exec and read output is untrusted content (memory guard).
+ */
+import { randomUUID } from 'node:crypto';
+import { tool, type ToolSet } from 'ai';
+import { z } from 'zod';
+import type { Describer } from '../connectors/connections.js';
+import { canMixTools } from '../tools.js';
+import type { ExecResult } from './execd.js';
+import { computers } from './manager.js';
+import { execCard, workspacePath } from './workspace.js';
+
+export type WorkspaceFlags = { untrusted: { seen: boolean }; priv: { seen: boolean } };
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const OUTSIDE = (p: string) => ({ error: `${p} is outside /workspace. Paths are relative to /workspace, or absolute under it.` });
+
+export const DEFAULT_TIMEOUT_S = 60;
+export const MAX_TIMEOUT_S = 600;
+
+/** Whether the agent's workspace is locked; the lock makes the answer private before the call runs. */
+async function checkLock(agentId: string, flags: WorkspaceFlags): Promise<void> {
+  if (await computers.current.locked(agentId)) flags.priv.seen = true;
+}
+
+/** Locks the workspace when private data may reach it through this call. */
+async function taint(agentId: string, flags: WorkspaceFlags): Promise<void> {
+  if (flags.priv.seen) await computers.current.markPrivate(agentId);
+}
+
+/** What the model gets from a command. */
+export function execOutput(r: ExecResult, timeoutS: number): Record<string, unknown> {
+  const notes: string[] = [];
+  if (r.timedOut) notes.push(`The command timed out after ${timeoutS} s and was killed.`);
+  if (r.truncated) notes.push('Output was cut: stdout and stderr each keep their last 20,000 characters.');
+  return {
+    exitCode: r.exitCode,
+    stdout: r.stdout,
+    stderr: r.stderr,
+    durationMs: r.durationMs,
+    ...(r.timedOut ? { timedOut: true } : {}),
+    ...(notes.length ? { note: notes.join(' ') } : {}),
+  };
+}
+
+export function workspaceTools(agentId: string, flags: WorkspaceFlags): ToolSet {
+  const client = async () => computers.current.client(agentId);
+
+  return {
+    workspace_list: tool({
+      description: 'Lists a directory in your workspace (/workspace on your computer). Without a path, lists /workspace.',
+      inputSchema: z.object({ path: z.string().max(4_000).optional().describe('Directory, relative to /workspace or absolute under it') }),
+      execute: async ({ path }, { abortSignal }) => {
+        if (!workspacePath(path)) return OUTSIDE(path!);
+        await checkLock(agentId, flags);
+        const c = await client();
+        if ('error' in c) return c;
+        try {
+          const r = await c.client.list(path, abortSignal);
+          return { path: workspacePath(path), entries: r.entries };
+        } catch (err) {
+          if (abortSignal?.aborted) throw err;
+          return { error: errorText(err) };
+        }
+      },
+    }),
+
+    workspace_read: tool({
+      description:
+        'Reads a text file in your workspace. Returns at most 200,000 characters per call; use offset and limit (in characters) to read on. Binary files are reported as binary.',
+      inputSchema: z.object({
+        path: z.string().min(1).max(4_000),
+        offset: z.number().int().min(0).optional(),
+        limit: z.number().int().min(1).max(200_000).optional(),
+      }),
+      execute: async ({ path, offset, limit }, { abortSignal }) => {
+        if (!workspacePath(path)) return OUTSIDE(path);
+        await checkLock(agentId, flags);
+        const c = await client();
+        if ('error' in c) return c;
+        try {
+          const r = await c.client.read({ path, ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) }, abortSignal);
+          flags.untrusted.seen = true;
+          if (r.binary) return { path, binary: true, totalChars: r.totalChars, note: 'This is a binary file; its content isn\'t shown.' };
+          const from = offset ?? 0;
+          return {
+            path,
+            content: r.content,
+            totalChars: r.totalChars,
+            ...(r.truncated ? { note: `Showing characters ${from}–${from + r.content.length} of ${r.totalChars}. Read on with offset ${from + r.content.length}.` } : {}),
+          };
+        } catch (err) {
+          if (abortSignal?.aborted) throw err;
+          return { error: errorText(err) };
+        }
+      },
+    }),
+
+    workspace_write: tool({
+      description: 'Creates or replaces a file in your workspace with the given text. Missing directories are created.',
+      inputSchema: z.object({ path: z.string().min(1).max(4_000), content: z.string().max(1_000_000) }),
+      execute: async ({ path, content }, { abortSignal }) => {
+        if (!workspacePath(path)) return OUTSIDE(path);
+        await taint(agentId, flags);
+        const c = await client();
+        if ('error' in c) return c;
+        try {
+          const r = await c.client.write({ path, content }, abortSignal);
+          return { path, ok: r.ok, bytes: r.bytes };
+        } catch (err) {
+          if (abortSignal?.aborted) throw err;
+          return { error: errorText(err) };
+        }
+      },
+    }),
+
+    workspace_exec: tool({
+      description:
+        'Runs a shell command on your computer with `bash -lc`, in /workspace unless cwd says otherwise. Bash, Python 3, Node.js, git, ripgrep and jq are installed, and it has internet access. ' +
+        'Commands run one at a time; when a command ends, every process it started is killed, so nothing runs in the background. ' +
+        `Timeout ${DEFAULT_TIMEOUT_S} s by default, at most ${MAX_TIMEOUT_S} s. Returns the exit code, stdout and stderr (each cut to its last 20,000 characters).`,
+      inputSchema: z.object({
+        command: z.string().min(1).max(100_000),
+        cwd: z.string().max(4_000).optional().describe('Working directory, relative to /workspace or absolute under it'),
+        timeout: z.number().int().min(1).max(MAX_TIMEOUT_S).optional().describe('Seconds'),
+      }),
+      execute: async ({ command, cwd, timeout }, { abortSignal }) => {
+        if (cwd !== undefined && !workspacePath(cwd)) return OUTSIDE(cwd);
+        await checkLock(agentId, flags);
+        await taint(agentId, flags);
+        const c = await client();
+        if ('error' in c) return c;
+        if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
+        const id = randomUUID();
+        const timeoutS = timeout ?? DEFAULT_TIMEOUT_S;
+        // A Stop or an expired run kills the command (execd kills every process it started).
+        const cancel = () => void c.client.cancel(id).catch(() => {});
+        abortSignal?.addEventListener('abort', cancel, { once: true });
+        try {
+          const r = await c.client.exec({ command, ...(cwd !== undefined ? { cwd } : {}), timeoutMs: timeoutS * 1000, id }, abortSignal);
+          if (r.cancelled) {
+            if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
+            return { error: 'The command was cancelled.' };
+          }
+          flags.untrusted.seen = true;
+          return execOutput(r, timeoutS);
+        } catch (err) {
+          if (abortSignal?.aborted) throw err;
+          return { error: errorText(err) };
+        } finally {
+          abortSignal?.removeEventListener('abort', cancel);
+        }
+      },
+    }),
+  };
+}
+
+/** Adds the locked-down exec card to a describer (connectors describe their own calls). */
+export function withExecCard(describe: Describer | undefined): Describer {
+  return (toolName, input, signal) => (toolName === 'workspace_exec' ? Promise.resolve(execCard(input)) : describe?.(toolName, input, signal));
+}
+
+/** The workspace lock check the runner's gate uses. */
+export const workspaceGate = (agentId: string) => ({ locked: () => computers.current.locked(agentId) });
+
+/** Whether an answer of this agent gets the computer: it's on, and the model can mix our tools with the provider's. */
+export async function computerOn(agent: { id: string; provider: string; model: string }): Promise<boolean> {
+  return canMixTools(agent.provider, agent.model) && (await computers.current.enabled(agent.id));
+}

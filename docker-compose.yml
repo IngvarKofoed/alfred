@@ -44,5 +44,7 @@ services:
     depends_on:
       - backend
 
+  # The socket proxy and the agent image live in agent/compose.yaml (agent computers).
+
 volumes:
   postgres-data:

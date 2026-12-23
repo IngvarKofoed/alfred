@@ -55,6 +55,31 @@ export type Connection = {
   verifiedAt: string | null;
 };
 
+/** The agent's computer (docs/specs/2026-12-23-agent-computers.md). */
+export type ComputerState = {
+  /** False when Docker or the agent image is missing; `reason` says which. */
+  available: boolean;
+  reason: string | null;
+  enabled: boolean;
+  status: 'off' | 'creating' | 'running' | 'stopped' | 'error';
+  error: string | null;
+  /** Private data was written to the workspace: commands need approval until unlocked. */
+  workspacePrivate: boolean;
+  workspaceLockedAt: string | null;
+};
+
+export type ComputerAction =
+  | 'enable'
+  | 'disable'
+  | 'restart'
+  | 'reset'
+  | 'delete-workspace'
+  | 'unlock'
+  | 'unlock-delete';
+
+/** A workspace file changed since the lock. */
+export type LockedFile = { path: string; size: number; modifiedAt: string };
+
 /** What a mail server says a folder is for. */
 export type SpecialUse = '\\Inbox' | '\\Sent' | '\\Trash' | '\\Drafts' | '\\Junk' | '\\Archive';
 
@@ -106,12 +131,14 @@ export type ProviderOption = { id: string; name: string; models: ModelOption[] }
 
 export type MemoryAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
 
-/** One thing the agent did (web search, page read, memory, history or connector use, compaction), shown as a row in the answer. */
+/** One thing the agent did (web search, page read, memory, history, connector or computer use, compaction), shown as a row in the answer. */
 export type Activity = {
-  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector';
-  /** Connector: what was done ("Read calendar") and to what ("Thu 7 Jan"). */
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer';
+  /** Connector: what was done ("Read calendar") and to what ("Thu 7 Jan"). Computer: "Ran" and the command. */
   label?: string;
   detail?: string;
+  /** Computer: the exit code of a command. */
+  exitCode?: number;
   query?: string;
   url?: string;
   /** Memory: the file and what was done to it. */
@@ -316,6 +343,10 @@ export const api = {
     }),
   disconnect: (agentId: string, kind: string) =>
     request<void>(`/agents/${agentId}/connections/${kind}`, { method: 'DELETE' }),
+  computer: (agentId: string) => request<ComputerState>(`/agents/${agentId}/computer`),
+  computerAction: (agentId: string, action: ComputerAction) =>
+    request<ComputerState>(`/agents/${agentId}/computer`, { method: 'POST', body: JSON.stringify({ action }) }),
+  lockedFiles: (agentId: string) => request<LockedFile[]>(`/agents/${agentId}/computer/locked-files`),
   approvals: (status: 'pending' | 'recent') => request<Approval[]>(`/approvals?status=${status}`),
   decideApproval: (id: string, approved: boolean, reason?: string) =>
     request<{ approval: Approval }>(`/approvals/${id}`, { method: 'POST', body: JSON.stringify({ approved, reason }) }),

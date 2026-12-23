@@ -75,6 +75,34 @@ and which calendars an agent may use is enforced only by Alfred. Create the app-
 password at appleid.apple.com. Changing the Apple ID's password revokes it; the agent's
 settings then ask you to reconnect.
 
+## Agent computers
+
+An agent can have its own computer: a persistent Linux container (gVisor, its own Docker
+network, no secrets) with a workspace at `/workspace`, where it writes and runs code. Turn it
+on in the agent's settings. It needs a one-time host setup:
+
+```bash
+sudo scripts/setup-host.sh       # Docker Engine, gVisor (runsc), egress rules
+cd agent                         # agent/compose.yaml; needs no .env
+sudo docker compose up -d socket-proxy   # the backend's way to Docker
+sudo docker compose build agent-image    # alfred-agent:latest
+cd ..
+echo 'DOCKER_HOST=tcp://127.0.0.1:2375' >> .env   # then restart
+```
+
+`scripts/setup-host.sh` is idempotent and prints every command it runs. It installs
+`alfred-egress.service`, which keeps two sets of iptables rules for the agent networks
+(`10.213.0.0/16`) across reboots and Docker restarts: forwarded traffic to private, Tailscale
+and link-local addresses is dropped (the internet stays reachable), and every new connection
+from an agent network to the host itself is dropped. Check them with
+`sudo iptables -S ALFRED-EGRESS` and `sudo iptables -S ALFRED-INPUT`.
+
+The backend never builds the image (the socket proxy denies builds); rebuild it with
+`sudo docker compose build agent-image` in `agent/` after changing it, then Reset a computer to use the
+new image. Inside the container, `agent/execd/` is a small HTTP service on port 7000 that runs
+commands and reads and writes workspace files for the backend; its tests run on the host:
+`npx tsx --test agent/execd/*.test.ts`.
+
 ## Models
 
 Models offered per provider are listed in `config/models.json`. Reasoning levels per

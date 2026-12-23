@@ -74,6 +74,17 @@ Specified in [specs/2026-12-23-connectors.md](specs/2026-12-23-connectors.md).
 - **iCloud Calendar** is the first connector: an Apple ID with an app-specific password, a tick list of calendars to read and write, reading with repeating events expanded, and create, change and delete through approval (no attendees, no time change on repeating events, etag-checked).
 - **Email** is the second connector ([specs/2026-12-23-email-connector.md](specs/2026-12-23-email-connector.md)): IMAP and SMTP with server names you enter and an app password (only the password is encrypted; the server settings are shown and editable). Ticked folders can be searched and read (never marking mail read); marking runs freely; sending, replying, moving and deleting (to Trash, never erased) go through approval, with cards built from the exact message or Alfred's own lookup. Plain text only, no attachments, no quoted original in replies.
 
+### Agent computers
+
+Specified in [specs/2026-12-23-agent-computers.md](specs/2026-12-23-agent-computers.md).
+
+- Each agent can have its own **computer**, off by default: a persistent Docker container under gVisor (`runsc`), non-root, with no added capabilities, 2 CPUs, 2 GB memory and 512 processes. It sits on its own network (a subnet from `10.213.0.0/16`), can reach the internet but not the LAN, the tailnet or the host, and holds no secrets. Code only: no browser yet.
+- A host setup script installs Docker and gVisor and the egress rules; the backend reaches Docker only through a socket proxy (`DOCKER_HOST`), and you build the agent image yourself.
+- The agent gets four tools: `workspace_list`, `workspace_read` (`read`), `workspace_write` and `workspace_exec` (`write-local`), through an execution service in the container. Files in `/workspace` survive restarts and resets. Commands run one at a time, and every process a command started is killed when it ends.
+- Exec and read output is untrusted. After private connector data, a command needs approval with the exact command shown; a workspace private data was written to stays locked down (every command gated, list and read count as private) until the user unlocks it in the Computer section.
+- An answer or run of an agent with its computer on gets 50 steps instead of 20.
+- The Computer section in settings turns it on and off, shows its status, and has Restart, Reset (a fresh container, workspace kept), Delete workspace and Unlock.
+
 ### Web app
 
 Four screens, responsive for desktop and mobile:
@@ -86,6 +97,7 @@ Four screens, responsive for desktop and mobile:
 ### Running it
 
 - Docker Compose with three services: backend, frontend and Postgres. `restart: unless-stopped`.
+- Compose also has the Docker socket proxy (bound to `127.0.0.1:2375`) and a build-only `agent-image` service for the agent computers. The backend on the host is what's built and verified against agent networks; running the backend itself in Compose against them is a known gap.
 - In local development (`npm run dev`), the backend uses an embedded PGlite database in `data/` when `DATABASE_URL` is not set, so no Postgres install is needed.
 - In local development, Vite serves HTTPS on the machine's Tailscale IP only, with the machine's tailnet certificate (`tailscale cert`). The backend listens on localhost only.
 - `npm run dev:auto` builds the app and serves the build (backend `npm start`, frontend `vite preview` on the same HTTPS address and port 5173), rebuilding when main moves. `npm run dev` keeps live reload.
@@ -105,7 +117,7 @@ Four screens, responsive for desktop and mobile:
 
 ## Out of scope
 
-Execution containers, the browser and takeover, MCP, Redis/BullMQ, durable runs (beyond the approval pause), embeddings and semantic memory search, platform-wide or monthly budgets, quiet hours, authentication.
+The browser and takeover in the execution containers, the per-agent outbound domain allowlist, MCP, Redis/BullMQ, durable runs (beyond the approval pause), embeddings and semantic memory search, platform-wide or monthly budgets, quiet hours, authentication.
 
 ## Likely next step
 

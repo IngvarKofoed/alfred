@@ -17,6 +17,7 @@ import {
   saveRefused,
   setResumer,
 } from './approvals.js';
+import { computerOn, withExecCard, workspaceGate, workspaceTools } from './computer/tools.js';
 import { answerPins, connectorDescriber, connectorFlags, connectorTools, type ContentFlags, type Pinned } from './connectors/connections.js';
 import { activeHistory, chooseCutoff, compact, type CompactResult, latestCompaction, needsCompaction, taskTitles } from './compaction.js';
 import { db } from './db/client.js';
@@ -25,7 +26,7 @@ import { toModelMessages } from './history.js';
 import { historyTools } from './historySearch.js';
 import { contextWindowFor, taskSupport } from './llm.js';
 import { memoryPrompt, memoryTool, WEB_WRITE_BLOCK } from './memory.js';
-import { answerError, errorText, isPaused, mergeTools, runAnswer } from './runner.js';
+import { answerError, errorText, isPaused, maxStepsFor, mergeTools, runAnswer } from './runner.js';
 import { chatTaskTools, openTasks, tasksPrompt } from './taskTools.js';
 import { canMixTools, toolsFor } from './tools.js';
 
@@ -66,12 +67,14 @@ export function chatTools(
   priv: { seen: boolean } = { seen: false },
   pinned: Pinned[] = [],
   connectorSeen: { seen: boolean } = { seen: false },
+  computer = false,
 ) {
   const support = taskSupport(agent.provider, agent.model);
   const flags: ContentFlags = { untrusted, priv, connector: connectorSeen };
   return mergeTools(
     toolsFor(agent),
     connectorTools(agent.id, pinned, flags),
+    computer ? workspaceTools(agent.id, { untrusted, priv }) : undefined,
     support.ok
       ? chatTaskTools(agent, {
           stopRun: (id) => deps.stopRun(id),
@@ -173,7 +176,8 @@ export async function chatAnswer(
   const priv = { seen: false };
   const pinned = await answerPins(agent);
   const connectorSeen = { seen: false };
-  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen);
+  const computer = await computerOn(agent);
+  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen, computer);
 
   const answer = runAnswer({
     agent,
@@ -184,9 +188,10 @@ export async function chatAnswer(
     untrusted,
     priv,
     connectors: connectorFlags(pinned),
-    describe: connectorDescriber(agent.id, pinned),
+    describe: withExecCard(connectorDescriber(agent.id, pinned)),
     gateTasks: true,
     connectorSeen,
+    computer: computer ? workspaceGate(agent.id) : undefined,
     onPart: (part) => writer.write({ ...part }),
     log,
   });
@@ -248,6 +253,7 @@ export async function chatAnswer(
           privateSeen: priv.seen,
           connectorSeen: connectorSeen.seen,
           connections: pinned,
+          computer,
         },
         pending: o.pending,
         log,
@@ -264,7 +270,7 @@ export async function chatAnswer(
     return;
   }
 
-  const error = answerError({ ...o, error: o.error ?? streamError });
+  const error = answerError({ ...o, error: o.error ?? streamError }, maxStepsFor(computer));
   if (o.sources.length) writer.write({ type: 'data-sources', id: 'sources', data: { sources: o.sources } });
   writer.write({
     type: 'finish',
@@ -342,7 +348,9 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
   // The connections the answer paused with: their tools are always defined, and fail cleanly
   // when the connection was removed or changed meanwhile.
   const pinned = s.connections ?? [];
-  const tools = chatTools({ id: agent.id, provider: s.provider, model: s.model, webAccess: s.webAccess }, messageId, untrusted, priv, pinned, connectorSeen);
+  // The computer it paused with: its tools fail cleanly when it was turned off meanwhile.
+  const computer = s.computer ?? false;
+  const tools = chatTools({ id: agent.id, provider: s.provider, model: s.model, webAccess: s.webAccess }, messageId, untrusted, priv, pinned, connectorSeen, computer);
   const log = deps.log;
 
   let started: Awaited<ReturnType<typeof continueAnswer>>;
@@ -352,9 +360,10 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       tools,
       untrusted,
       priv,
-      describe: connectorDescriber(agent.id, pinned),
+      describe: withExecCard(connectorDescriber(agent.id, pinned)),
       gateTasks: true,
       connectorSeen,
+      computer: computer ? workspaceGate(agent.id) : undefined,
       signal: controller.signal,
       log,
     });
@@ -400,7 +409,7 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
     await db.update(messages).set({ parts: await refreshApprovalParts(o.parts) }).where(eq(messages.id, messageId));
     return;
   }
-  const error = answerError({ ...o, steps: paused.steps + o.steps });
+  const error = answerError({ ...o, steps: paused.steps + o.steps }, maxStepsFor(computer));
   await cancelLeftovers(paused.id);
   await db.delete(pausedAnswers).where(eq(pausedAnswers.id, paused.id));
   await db

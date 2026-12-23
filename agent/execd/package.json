@@ -1,0 +1,16 @@
+{
+  "name": "alfred-execd",
+  "private": true,
+  "type": "module",
+  "description": "Execution service inside an agent's computer (docs/specs/2026-12-23-agent-computers.md). No runtime dependencies beyond Node.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "tsx --test '*.test.ts'",
+    "start": "node dist/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "typescript": "7.1.2"
+  }
+}

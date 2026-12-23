@@ -151,6 +151,21 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .tool-group { display: flex; flex-direction: column; gap: 0.7rem; border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .tool-group h3 { margin: 0; font-size: 0.9rem; font-weight: 600; }
 
+/* Computer (the card is the connectors') */
+.computer { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+.computer button.danger { margin-left: 0; }
+.computer .badge { align-self: flex-start; }
+.activity-exit-failed { color: var(--danger); opacity: 0.8; }
+.unlock-dialog { width: min(34rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow-wrap: anywhere; }
+.unlock-dialog[open] { display: flex; flex-direction: column; gap: 0.75rem; }
+.unlock-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+.unlock-dialog .hint { margin: 0; color: var(--muted); font-size: 0.875rem; }
+.unlock-dialog h3, .unlock-dialog p { margin: 0; }
+.unlock-dialog ul { list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto; }
+.unlock-dialog li { padding: 0.35rem 0; border-top: 1px solid var(--border); }
+.unlock-dialog li small { display: block; color: var(--muted); font-size: 0.85rem; }
+.unlock-dialog .actions { flex-wrap: wrap; }
+
 /* Connectors */
 .connectors { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
 .connector { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 0.8rem 0.9rem; display: flex; flex-direction: column; gap: 0.75rem; overflow-wrap: anywhere; }
