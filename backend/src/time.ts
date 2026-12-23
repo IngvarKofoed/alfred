@@ -86,6 +86,13 @@ export function startOfLocalDay(now: Date, tz: string = timeZone): Date {
   return zonedTime(w.y, w.mo, w.d, 0, 0, 0, tz);
 }
 
+/** Local midnight (in `tz`) of the calendar day `days` days before the one `now` falls on. */
+export function startOfLocalDayBefore(now: Date, days: number, tz: string = timeZone): Date {
+  const w = wallClock(now, tz);
+  const day = new Date(Date.UTC(w.y, w.mo - 1, w.d - days));
+  return zonedTime(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), 0, 0, 0, tz);
+}
+
 const LOCAL_ISO = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/;
 const HAS_OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 

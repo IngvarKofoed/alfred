@@ -7,15 +7,17 @@ import { EnableNotifications } from './EnableNotifications';
 import { Memory } from './Memory';
 import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
+import { Usage } from './Usage';
 import { useTasks } from './tasks';
 import { isUnread, markOpened } from './unread';
 
-type Route = { view: 'home' } | { view: 'new' } | { view: 'approvals' } | { view: 'chat' | 'settings' | 'tasks' | 'memory'; id: string };
+type Route = { view: 'home' } | { view: 'new' } | { view: 'approvals' } | { view: 'usage' } | { view: 'chat' | 'settings' | 'tasks' | 'memory'; id: string };
 
 function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
   if (parts[0] === 'new') return { view: 'new' };
   if (parts[0] === 'approvals') return { view: 'approvals' };
+  if (parts[0] === 'usage') return { view: 'usage' };
   if (parts[0] === 'a' && parts[1]) {
     const view = parts[2] === 'settings' || parts[2] === 'tasks' || parts[2] === 'memory' ? parts[2] : 'chat';
     return { view, id: parts[1] };
@@ -106,6 +108,9 @@ export function App() {
               </span>
             )}
           </a>
+          <a href="#/usage" className={route.view === 'usage' ? 'active usage-link' : 'usage-link'}>
+            Usage
+          </a>
           {agents.length === 0 && <p className="empty">No agents yet.</p>}
           {agents.map((a) => (
             <a key={a.id} href={`#/a/${a.id}`} className={current?.id === a.id ? 'active' : undefined}>
@@ -132,6 +137,18 @@ export function App() {
               <h2>Approvals</h2>
             </div>
             <Approvals onRefresh={reloadAgents} />
+          </>
+        )}
+
+        {route.view === 'usage' && (
+          <>
+            <div className="main-header">
+              <a href="#/" className="back" aria-label="Back to agents">
+                ‹
+              </a>
+              <h2>Usage</h2>
+            </div>
+            <Usage providers={providers} />
           </>
         )}
 

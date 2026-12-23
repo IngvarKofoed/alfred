@@ -11,7 +11,7 @@ import {
   type TaskList,
   type TaskRun,
 } from './api';
-import { dateTime } from './format';
+import { dateTime, money } from './format';
 import { noTasksText } from './tasks';
 
 type Props = {
@@ -257,12 +257,6 @@ function Run({ run, reload }: { run: TaskRun; reload: () => Promise<void> }) {
 function mergeRuns(old: TaskRun[], page: TaskRun[]): TaskRun[] {
   const byId = new Map([...old, ...page].map((r) => [r.id, r]));
   return [...byId.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-}
-
-/** Two decimals, more for amounts that would otherwise show as $0.00. */
-function money(value: number | string): string {
-  const n = Number(value);
-  return `$${n > 0 && n < 0.1 ? n.toFixed(4) : n.toFixed(2)}`;
 }
 
 const relativeFormat = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });

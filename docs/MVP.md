@@ -65,11 +65,12 @@ Specified in [specs/2026-12-22-tool-risk-and-approvals.md](specs/2026-12-22-tool
 
 ### Web app
 
-Three screens, responsive for desktop and mobile:
+Four screens, responsive for desktop and mobile:
 
 1. **Agent list:** all agents, with a button to create one.
 2. **Agent settings:** name, instructions, provider, model and level.
 3. **Chat:** the agent's conversation, with a compact provider/model/level picker.
+4. **Usage:** tokens and cost per agent, split into chat and each task, over today, 7 or 30 days.
 
 ### Running it
 

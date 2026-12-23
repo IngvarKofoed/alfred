@@ -191,6 +191,20 @@ export type TaskList = {
 
 export const RUNS_PAGE = 20;
 
+/** Usage screen (docs/specs/2026-12-23-usage-tracking.md). `unpriced`: some tokens had no price. */
+export type UsageCell = { inputTokens: number; outputTokens: number; cost: number; unpriced: boolean };
+export type UsageRange = 'today' | '7d' | '30d';
+export type UsageRow =
+  | ({ kind: 'chat' } & UsageCell)
+  | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell);
+export type UsageResponse = {
+  range: UsageRange;
+  /** ISO, the local midnight the range starts at. */
+  since: string;
+  total: UsageCell;
+  agents: { id: string; name: string; provider: string; model: string; total: UsageCell; rows: UsageRow[] }[];
+};
+
 export type MemoryFile = { path: string; content: string; updatedAt: string };
 
 export type MemoryEvent = {
@@ -269,6 +283,7 @@ export const api = {
     request<void>(`/agents/${agentId}/memory?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   memoryEvents: (agentId: string, offset = 0) =>
     request<MemoryEvent[]>(`/agents/${agentId}/memory/events?offset=${offset}`),
+  usage: (range: UsageRange) => request<UsageResponse>(`/usage?range=${range}`),
   compactions: (agentId: string) => request<Compaction[]>(`/agents/${agentId}/compactions`),
   compact: (agentId: string) => request<{ compaction: Compaction }>(`/agents/${agentId}/compact`, { method: 'POST' }),
   /** Rejects with a 404 when push isn't configured. */

@@ -3,6 +3,7 @@ import { createUIMessageStream, pipeUIMessageStreamToResponse } from 'ai';
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { parseRange, usageReport } from './usage.js';
 import { approvalJson, cancelChatPaused, chatBlocked, decide, listApprovals, pendingApprovalsSql, setApprovalLog, settleResumes } from './approvals.js';
 import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
 import { compact } from './compaction.js';
@@ -433,6 +434,14 @@ app.get<{ Querystring: { status?: string } }>('/api/approvals', async (req, repl
   const which = req.query.status ?? 'pending';
   if (which !== 'pending' && which !== 'recent') return badRequest(reply, 'status must be "pending" or "recent".');
   return listApprovals(which);
+});
+
+// Usage (docs/specs/2026-12-23-usage-tracking.md)
+
+app.get<{ Querystring: { range?: string } }>('/api/usage', async (req, reply) => {
+  const range = parseRange(req.query.range);
+  if (!range) return badRequest(reply, 'range must be "today", "7d" or "30d".');
+  return usageReport(range, new Date());
 });
 
 const decisionInput = z.object({ approved: z.boolean(), reason: z.string().max(2_000).optional() });
