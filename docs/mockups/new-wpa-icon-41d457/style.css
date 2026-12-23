@@ -1,0 +1,61 @@
+/* Copied from the app: palette from frontend/index.html, base and header from frontend/src/styles.css. */
+:root {
+  --bg: #16181d; --panel: #1d2027; --panel-2: #252932; --border: #2f343e;
+  --text: #e6e8eb; --muted: #8b919c; --accent: #6ea8fe; --accent-text: #0d1b2e; --user: #2b3546;
+  color-scheme: dark;
+  font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text); background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+h2 { margin: 0; font-weight: 600; font-size: 1.05rem; }
+h3 { font-size: 0.95rem; font-weight: 600; color: var(--muted); margin: 1.5rem 0 0.6rem; }
+button { font: inherit; color: inherit; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.45rem 0.9rem; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+.main-header { position: sticky; top: 0; z-index: 10; background: var(--bg); display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.main-header h2 { flex: 1; }
+.model-label { display: block; color: var(--muted); font-size: 0.75rem; font-weight: 400; line-height: 1.2; }
+.tabs { display: flex; gap: 0.4rem; }
+main { padding: 1rem; max-width: 1100px; margin: 0 auto; }
+.notice { background: var(--panel-2); border-radius: 8px; padding: 0.6rem 0.8rem; margin: 0 0 1rem; }
+.row { display: flex; flex-wrap: wrap; gap: 1rem; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1rem; margin: 0; flex: 1 1 260px; }
+figcaption { color: var(--muted); font-size: 0.8rem; margin-top: 0.6rem; }
+svg { display: block; width: 100%; height: 100%; }
+.big { width: 220px; height: 220px; margin: 0 auto; }
+.masked { border-radius: 50%; overflow: hidden; }
+.squircle { border-radius: 22%; overflow: hidden; }
+.sizes { display: flex; align-items: flex-end; gap: 1.5rem; flex-wrap: wrap; }
+.sizes figure { margin: 0; text-align: center; }
+.sizes figure > div { margin: 0 auto; }
+.sizes .round { border-radius: 22%; overflow: hidden; }
+
+/* Browser tab strip */
+.browser { background: #2b2d31; border-radius: 10px; overflow: hidden; font-size: 12px; }
+.browser-tabs { display: flex; gap: 2px; padding: 6px 6px 0; background: #1f2023; }
+.btab { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: 8px 8px 0 0; color: #aaa; flex: 1; white-space: nowrap; }
+.btab.active { background: #2b2d31; color: #eee; }
+.btab img { width: 16px; height: 16px; }
+.btab .dot { width: 16px; height: 16px; border-radius: 4px; background: #555; }
+.browser-bar { margin: 6px; padding: 5px 10px; background: #1f2023; border-radius: 99px; color: #aaa; }
+
+/* Phones */
+.phone { width: 240px; margin: 0 auto; border-radius: 26px; padding: 14px; background: linear-gradient(160deg, #3a4a6b, #1c2335 60%, #3b2a4a); min-height: 230px; }
+.home-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 8px; }
+.app { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10px; color: #fff; }
+.app-icon { width: 44px; height: 44px; border-radius: 22%; display: grid; place-items: center; font-size: 20px; color: #fff; overflow: hidden; }
+.android { background: #101114; padding: 0; overflow: hidden; }
+.statusbar { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; font-size: 11px; color: #fff; }
+.badges { display: flex; gap: 5px; align-items: center; flex: 1; margin-left: 10px; }
+.badges .dot { width: 8px; height: 8px; border-radius: 50%; background: #888; }
+.sbadge { width: 14px; height: 14px; }
+.notif { margin: 8px; background: #2a2c31; border-radius: 18px; padding: 10px 12px; font-size: 12px; color: #ddd; }
+.notif-head { display: flex; align-items: center; gap: 6px; color: #aaa; font-size: 11px; margin-bottom: 4px; }
+.nbadge { width: 16px; height: 16px; background: #c9a24a; border-radius: 50%; padding: 2px; }
+.notif-body { display: flex; gap: 10px; justify-content: space-between; }
+.notif-icon { width: 36px; height: 36px; border-radius: 50%; overflow: hidden; flex: none; }
+
+/* Badge on a transparency checkerboard */
+.badge-show { display: flex; align-items: flex-end; gap: 1.5rem; justify-content: center; }
+.checker { width: 96px; height: 96px; background: repeating-conic-gradient(#3a3e47 0 25%, #2a2d34 0 50%) 0 0 / 12px 12px; border-radius: 6px; }
+.checker.small { width: 24px; height: 24px; background-size: 6px 6px; }

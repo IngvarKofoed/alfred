@@ -21,6 +21,7 @@ self.addEventListener('push', (event) => {
       self.registration.showNotification(data.title || 'Alfred', {
         body: data.body,
         icon: '/icon-192.png',
+        badge: '/badge.png',
         data: { url: data.url || '/' },
       }),
       windows().then((list) => list.forEach((client) => client.postMessage({ type: 'refresh' }))),

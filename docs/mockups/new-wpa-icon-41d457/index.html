@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Alfred icon — mockup</title>
+<link rel="icon" id="fav" />
+<link rel="stylesheet" href="style.css" />
+<script src="icon.js"></script>
+</head>
+<body>
+<header class="main-header">
+  <h2>New PWA icon<span class="model-label">Moustache and bow tie · Night</span></h2>
+</header>
+<main>
+  <p class="notice" id="note"></p>
+
+  <section class="row">
+    <figure class="card">
+      <div class="big" id="big"></div>
+      <figcaption>icon.svg / icon-512.png</figcaption>
+    </figure>
+    <figure class="card">
+      <div class="big masked" id="masked"></div>
+      <figcaption>Maskable, Android round crop. Dashed line: the safe zone (central 80%).</figcaption>
+    </figure>
+    <figure class="card">
+      <div class="big squircle" id="apple"></div>
+      <figcaption>apple-touch-icon.png, iOS rounded corners</figcaption>
+    </figure>
+  </section>
+
+  <h3>Sizes</h3>
+  <section class="card sizes" id="sizes"></section>
+
+  <h3>Where it shows up</h3>
+  <section class="row">
+    <figure class="card">
+      <div class="browser">
+        <div class="browser-tabs">
+          <div class="btab"><span class="dot"></span>Inbox</div>
+          <div class="btab active"><img id="tabicon" alt="" />Alfred</div>
+          <div class="btab"><span class="dot"></span>Docs</div>
+        </div>
+        <div class="browser-bar">https://alfred.tailnet.ts.net</div>
+      </div>
+      <figcaption>Browser tab, favicon at 16px (32px on retina)</figcaption>
+    </figure>
+
+    <figure class="card">
+      <div class="phone">
+        <div class="home-grid" id="home"></div>
+      </div>
+      <figcaption>Home screen, next to other apps</figcaption>
+    </figure>
+
+    <figure class="card">
+      <div class="phone android">
+        <div class="statusbar"><span>9:41</span><span class="badges"><span id="sbadge" class="sbadge"></span><span class="dot"></span><span class="dot"></span></span><span>▾ ▮ 82%</span></div>
+        <div class="notif">
+          <div class="notif-head"><span id="nbadge" class="nbadge"></span>Alfred · now</div>
+          <div class="notif-body">
+            <div><b>Approval needed</b><br />Butler wants to send an email to Anna</div>
+            <div class="notif-icon" id="nicon"></div>
+          </div>
+        </div>
+      </div>
+      <figcaption>Push notification: the new white badge in the status bar and header, the icon on the right</figcaption>
+    </figure>
+  </section>
+
+  <h3>Notification badge</h3>
+  <section class="row">
+    <figure class="card">
+      <div class="badge-show">
+        <div class="checker" id="badgeBig"></div>
+        <div class="checker small" id="badgeSmall"></div>
+      </div>
+      <figcaption>badge.png, 96px, white on transparent</figcaption>
+    </figure>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
