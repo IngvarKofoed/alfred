@@ -3,9 +3,10 @@
  * that announces them (docs/specs/2026-12-22-scheduled-tasks.md).
  */
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { generateVAPIDKeys, sendNotification, type WebPushError } from 'web-push';
 import { db } from './db/client.js';
+import { leases } from './browser/lease.js';
 import { type Agent, messages, pushSubscriptions, settings, type Message } from './db/schema.js';
 
 type Vapid = { subject: string; publicKey: string; privateKey: string };
@@ -93,13 +94,38 @@ export async function notify(agent: Pick<Agent, 'id' | 'name'>, opts: NotifyOpti
   return saved!;
 }
 
-export type PushPayload = { title: string; body: string; url: string };
+export type PushPayload = { title: string; body: string; url: string; badgeCount?: number };
+
+/** An agent has an assistant message newer than when its chat was last seen. */
+export const unreadSql = sql<boolean>`exists (select 1 from messages m where m.agent_id = agents.id
+  and m.role = 'assistant' and (agents.seen_at is null or m.created_at > agents.seen_at))`;
+
+/** The app icon badge: agents with unread messages, pending approvals, and open takeover requests. */
+export async function badgeCount(): Promise<number> {
+  const [row] = await db
+    .select({
+      unread: sql<number>`(select count(*) from agents where ${unreadSql})::int`,
+      pending: sql<number>`(select count(*) from approvals where status = 'pending')::int`,
+    })
+    .from(sql`(select 1) as one`);
+  return Number(row?.unread ?? 0) + Number(row?.pending ?? 0) + leases.current.takeoverRequests().length;
+}
+
+/** Tests replace the count to make it fail. */
+export const badgeOverride: { fn?: () => Promise<number> } = {};
 
 /** Tests replace sending with a recorder. */
 export const pushOverride: { fn?: (payload: PushPayload) => Promise<void> } = {};
 
 /** Sends a payload to every subscribed device; drops subscriptions the push service no longer knows. */
-export async function sendPush(payload: PushPayload): Promise<void> {
+export async function sendPush(base: PushPayload): Promise<void> {
+  // A missing number is better than a missing push, so a failed count is left out.
+  let payload = base;
+  try {
+    payload = { ...base, badgeCount: await (badgeOverride.fn ?? badgeCount)() };
+  } catch {
+    // the service worker leaves the badge alone
+  }
   if (pushOverride.fn) return pushOverride.fn(payload);
   const subs = await db.select().from(pushSubscriptions);
   if (subs.length === 0) return;

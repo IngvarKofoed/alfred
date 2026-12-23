@@ -347,6 +347,8 @@ describe('registry and storage', () => {
       const [c] = await conn.listConnections(agent.id);
       assert.equal(c!.status, 'reconnect');
       assert.match(c!.error!, /encryption key changed/);
+      // The push waits for its badge count.
+      await until(async () => pushes.length > 0, 'the reconnect push');
       assert.equal(pushes.length, 1);
       // The tools stay and say what to do.
       queue = [calling(callTool('fake_read', {})), say('It needs reconnecting.')];
@@ -700,7 +702,7 @@ describe('broken connections', () => {
     await send(agent, 'read');
     let row = (await connRow(agent.id))!;
     assert.equal(row.status, 'reconnect');
-    assert.deepEqual(pushes, [{ title: 'Fake Service needs reconnecting', body: 'Ada', url: `/#/a/${agent.id}/settings` }]);
+    assert.deepEqual(pushes.map(({ title, body, url }) => ({ title, body, url })), [{ title: 'Fake Service needs reconnecting', body: 'Ada', url: `/#/a/${agent.id}/settings` }]);
     assert.match(promptText(calls[1]), /Fake Service needs reconnecting in settings\./);
 
     queue = [calling(callTool('fake_read', {})), say('Still broken.')];

@@ -9,6 +9,16 @@ self.addEventListener('fetch', () => {
 
 const windows = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
 
+// The home-screen icon number; a push without a count leaves it alone.
+async function setBadge(count) {
+  if (typeof count !== 'number' || !self.navigator.setAppBadge) return;
+  try {
+    await (count > 0 ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge());
+  } catch {
+    // Badging refused (e.g. no notification permission): the notification still shows.
+  }
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -25,6 +35,7 @@ self.addEventListener('push', (event) => {
         data: { url: data.url || '/' },
       }),
       windows().then((list) => list.forEach((client) => client.postMessage({ type: 'refresh' }))),
+      setBadge(data.badgeCount),
     ]),
   );
 });

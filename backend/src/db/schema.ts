@@ -15,6 +15,8 @@ export const agents = pgTable('agents', {
   level: text('level').notNull().default('default'),
   /** Search the web and read pages (docs/specs/2026-12-22-web-access.md). */
   webAccess: boolean('web_access').notNull().default(true),
+  /** When the owner last had this chat on screen, by the database clock (docs/specs/2026-12-23-app-icon-badge-on-ios.md). */
+  seenAt: timestamp('seen_at', { withTimezone: true }),
   /** Daily cap on task-run cost in USD; chat isn't counted (docs/specs/2026-12-22-scheduled-tasks.md). */
   dailyBudgetUsd: numeric('daily_budget_usd', { precision: 10, scale: 2, mode: 'number' }).notNull().default(10),
   /**

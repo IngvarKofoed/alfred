@@ -41,7 +41,7 @@ import { agents, compactions, messages, type Agent, type Task, type TaskRun, tas
 import { isNotice } from './history.js';
 import { deleteFile, ensureMemoryFile, listEvents, listFiles, putFile } from './memory.js';
 import { availableProviders, ModelSelectionError, resolveModel, taskSupport } from './llm.js';
-import { deleteSubscription, pushPublicKey, saveSubscription } from './notify.js';
+import { deleteSubscription, pushPublicKey, saveSubscription, unreadSql } from './notify.js';
 import { errorText } from './runner.js';
 import { checkToolRisk, toolList } from './risk.js';
 import { resumeTime } from './schedule.js';
@@ -155,7 +155,7 @@ const lastMessageAt = sql<Date | string | null>`(select max(m.created_at) from m
 /** Agents with the time of their newest message, for the sidebar's unread dot. */
 app.get('/api/agents', async () => {
   const rows = await db
-    .select({ ...getTableColumns(agents), lastMessageAt, pendingApprovals: pendingApprovalsSql })
+    .select({ ...getTableColumns(agents), lastMessageAt, pendingApprovals: pendingApprovalsSql, unread: unreadSql })
     .from(agents)
     .orderBy(asc(agents.createdAt));
   // A raw subquery comes back as a string; send ISO like the other timestamps.
@@ -163,7 +163,17 @@ app.get('/api/agents', async () => {
     ...r,
     lastMessageAt: r.lastMessageAt ? new Date(r.lastMessageAt).toISOString() : null,
     pendingApprovals: Number(r.pendingApprovals ?? 0),
+    unread: Boolean(r.unread),
+    takeoverRequested: leases.current.takeoverRequested(r.id),
+    seenAt: r.seenAt ? new Date(r.seenAt).toISOString() : null,
   }));
+});
+
+/** The owner has this chat on screen: unread is measured from now, by the database clock. */
+app.post<{ Params: { id: string } }>('/api/agents/:id/seen', async (req, reply) => {
+  if (!z.uuid().safeParse(req.params.id).success) return reply.code(404).send({ error: 'Agent not found' });
+  const updated = await db.update(agents).set({ seenAt: sql`now()` }).where(eq(agents.id, req.params.id)).returning({ id: agents.id });
+  return updated.length ? reply.code(204).send() : reply.code(404).send({ error: 'Agent not found' });
 });
 
 app.post('/api/agents', async (req, reply) => {

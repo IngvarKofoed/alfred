@@ -157,6 +157,11 @@ export function createLeases(opts: LeaseOptions = {}) {
       return Boolean(entries.get(agentId)?.takeover);
     },
 
+    /** The agents with an open takeover request (for the app icon badge). */
+    takeoverRequests(): string[] {
+      return [...entries].filter(([, e]) => e.takeover).map(([id]) => id);
+    },
+
     requestTakeover(agentId: string, source: TakeoverSource): void {
       entry(agentId).takeover = source;
     },

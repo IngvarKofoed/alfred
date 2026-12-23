@@ -1,23 +1,17 @@
-/** When each agent's chat was last open, kept in this browser. */
-const key = (agentId: string) => `alfred.opened.${agentId}`;
+import { api } from './api';
 
-export function markOpened(agentId: string, lastMessageAt?: string | null) {
-  // The server's clock may be ahead of ours; a message we have seen must not count as unread.
-  const seen = Math.max(Date.now(), Date.parse(lastMessageAt ?? '') || 0);
-  try {
-    localStorage.setItem(key(agentId), String(seen));
-  } catch {
-    // Storage blocked or full: the dot just stays.
-  }
+/** Tells the server this chat is on screen now; unread is measured from its clock. */
+export function markSeen(agentId: string): Promise<void> {
+  return api.markSeen(agentId);
 }
 
-export function isUnread(agentId: string, lastMessageAt?: string | null): boolean {
-  if (!lastMessageAt) return false;
-  let opened = 0;
+/** The home-screen icon number (Badging API); does nothing where it isn't supported. */
+export function setBadge(count: number): void {
   try {
-    opened = Number(localStorage.getItem(key(agentId))) || 0;
+    const result = count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.();
+    // iOS rejects without notification permission.
+    void Promise.resolve(result).catch(() => undefined);
   } catch {
-    return false;
+    // Not supported or refused.
   }
-  return Date.parse(lastMessageAt) > opened;
 }

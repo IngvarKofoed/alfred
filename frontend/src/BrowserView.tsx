@@ -23,7 +23,7 @@ const HOLDERS: Record<BrowserState['lease']['holder'], string> = {
 };
 
 /** The live picture of the agent's browser, with Take Control and Return Control. */
-export default function BrowserView({ agent }: { agent: Agent }) {
+export default function BrowserView({ agent, onLeaseChanged }: { agent: Agent; onLeaseChanged?: () => void }) {
   const { state, loadError, refresh, post } = useBrowserState(agent.id);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -47,6 +47,8 @@ export default function BrowserView({ agent }: { agent: Agent }) {
     try {
       await post(api.browserLease(agent.id, { take }));
       lastActivity.current = 0;
+      // Returning control closes the takeover request, which the app icon badge counts.
+      if (!take) onLeaseChanged?.();
     } catch (err) {
       setError((err as Error).message);
       await refresh();

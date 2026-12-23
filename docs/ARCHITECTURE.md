@@ -206,6 +206,8 @@ An always-on agent must reach the user when the web app is not open.
 - Delivery goes through a channel interface, so other channels (e.g. ntfy, Telegram) can be added without changing callers.
 - Quiet hours and per-agent rate limits stop a proactive agent from spamming notifications. Approval requests can bypass quiet hours if configured.
 
+> **As built: app icon badge** ([spec](specs/2026-12-23-app-icon-badge-on-ios.md)). Every push carries `badgeCount`: agents with an unread assistant message, plus pending approvals, plus open takeover requests (from the in-memory lease), counted in `sendPush`. The service worker sets the icon badge from it; the app sets it on every agent-list load. Seen state is `agents.seen_at`, set from server time by `POST /api/agents/:id/seen`, and only while the chat is visible. If the count fails, the push goes out without it.
+
 ## 8. Budgets and limits
 
 Proactive agents can quietly use a lot of tokens. Every agent has enforced limits, managed by the **Budget Manager**:

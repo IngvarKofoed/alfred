@@ -16,6 +16,11 @@ export type Agent = {
   dailyBudgetUsd: number | string;
   /** Only in the agent list: when the newest message was written. */
   lastMessageAt?: string | null;
+  /** Only in the agent list: an assistant message newer than when the chat was last seen. */
+  unread?: boolean;
+  /** Only in the agent list: the agent has asked the user to take over its browser. */
+  takeoverRequested?: boolean;
+  seenAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -369,6 +374,7 @@ export const api = {
   createAgent: (input: AgentInput) => request<Agent>('/agents', { method: 'POST', body: JSON.stringify(input) }),
   updateAgent: (id: string, patch: Partial<AgentInput>) =>
     request<Agent>(`/agents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  markSeen: (id: string) => request<void>(`/agents/${id}/seen`, { method: 'POST' }),
   deleteAgent: (id: string) => request<void>(`/agents/${id}`, { method: 'DELETE' }),
   tools: () => request<Tool[]>('/tools'),
   connectors: () => request<ConnectorInfo[]>('/connectors'),

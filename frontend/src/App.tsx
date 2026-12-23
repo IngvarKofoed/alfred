@@ -11,7 +11,7 @@ import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
 import { Usage } from './Usage';
 import { useTasks } from './tasks';
-import { isUnread, markOpened } from './unread';
+import { markSeen, setBadge } from './unread';
 
 // Loaded on demand: noVNC is large and runs a codec probe (a top-level await) as it loads.
 const BrowserView = lazy(() => import('./BrowserView'));
@@ -40,6 +40,17 @@ function useRoute(): [Route, (hash: string) => void] {
     return () => removeEventListener('hashchange', onHash);
   }, []);
   return [route, (hash) => (location.hash = hash)];
+}
+
+/** Whether the page is showing: a chat in a hidden tab or backgrounded app isn't being read. */
+function useVisible(): boolean {
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+  return visible;
 }
 
 export function App() {
@@ -79,14 +90,27 @@ export function App() {
     void reloadTasks();
   }, [reloadAgents, reloadTasks]);
 
-  // Also marked on leaving, to cover what arrived while the chat was open.
-  const openChat = route.view === 'chat' ? current?.id : undefined;
+  // Seen on the server, by its clock: on open, when the chat is left (to cover what arrived while
+  // it was open) and when a message arrives in it. Only while the page is visible.
+  const visible = useVisible();
+  const openChat = visible && route.view === 'chat' ? current?.id : undefined;
   const openLastMessageAt = openChat ? current?.lastMessageAt : undefined;
   useEffect(() => {
     if (!openChat) return;
-    markOpened(openChat, openLastMessageAt);
-    return () => markOpened(openChat, openLastMessageAt);
-  }, [openChat, openLastMessageAt]);
+    const mark = () => markSeen(openChat).then(reloadAgents, () => undefined);
+    void mark();
+    return () => void mark();
+  }, [openChat, openLastMessageAt, reloadAgents]);
+
+  // The home-screen icon number: unread agents, pending approvals and takeover requests.
+  useEffect(() => {
+    if (!agents) return;
+    setBadge(
+      agents.filter((a) => a.unread && a.id !== openChat).length +
+        agents.reduce((sum, a) => sum + (a.pendingApprovals ?? 0), 0) +
+        agents.filter((a) => a.takeoverRequested).length,
+    );
+  }, [agents, openChat]);
 
   if (loadError) return <div className="center error">Could not reach the backend: {loadError}</div>;
   if (!agents) return <div className="center">Loading…</div>;
@@ -122,7 +146,7 @@ export function App() {
           {agents.map((a) => (
             <a key={a.id} href={`#/a/${a.id}`} className={current?.id === a.id ? 'active' : undefined}>
               <strong>{a.name}</strong>
-              {a.id !== openChat && isUnread(a.id, a.lastMessageAt) && (
+              {a.unread && a.id !== openChat && (
                 <span className="unread" role="img" aria-label="Unread messages" />
               )}
               <small>{modelName(providers, a.provider, a.model)}</small>
@@ -230,7 +254,7 @@ export function App() {
               <Memory key={current.id} agentId={current.id} />
             ) : route.view === 'browser' ? (
               <Suspense key={current.id} fallback={<div className="center">Loading…</div>}>
-                <BrowserView agent={current} />
+                <BrowserView agent={current} onLeaseChanged={reloadAgents} />
               </Suspense>
             ) : (
               <ChatLoader

@@ -937,7 +937,7 @@ describe('takeover request', () => {
       say('Please sign in, then return control.'),
     ];
     const id = await send(agent, 'check my orders');
-    assert.deepEqual(pushes, [{ title: 'Ada', body: 'Ada needs you in the browser: Sign in to example.com', url: `/#/a/${agent.id}/browser` }]);
+    assert.deepEqual(pushes.map(({ title, body, url }) => ({ title, body, url })), [{ title: 'Ada', body: 'Ada needs you in the browser: Sign in to example.com', url: `/#/a/${agent.id}/browser` }]);
     assert.match(promptText(calls[1]), /already asked the user to take over/);
     const rows = activityParts((await message(id)).parts).filter((p) => p.data.kind === 'browser');
     assert.deepEqual(rows[0]!.data.label, 'Asked you to take over');
