@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Rebuilds the agent computer image (alfred-agent:latest) from agent/.
+# Rebuilds the agent computer image (alfred-agent:latest, from agent/) and the agent browser
+# image (alfred-browser:latest, from browser/).
 # Run with sudo from anywhere: sudo scripts/build-image.sh [--no-cache]
-# Running computers keep the old image until you Reset them in the agent's settings.
+# Running computers and browsers keep the old image until you Reset them.
 set -euo pipefail
 cd "$(dirname "$0")/../agent"
-docker compose build "$@" agent-image
-echo "Built alfred-agent:latest. Reset a computer in its agent's settings to use it."
+docker compose build "$@" agent-image browser-image
+echo "Built alfred-agent:latest and alfred-browser:latest. Reset a computer or browser to use the new image."

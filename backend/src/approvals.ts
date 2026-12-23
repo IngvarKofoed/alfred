@@ -482,6 +482,8 @@ export type ContinueOptions = {
   connectorSeen?: { seen: boolean };
   /** The answer had the computer (docs/specs/2026-12-23-agent-computers.md). */
   computer?: { locked: () => Promise<boolean> };
+  /** The answer had the browser (docs/specs/2026-12-23-agent-browser.md). */
+  browser?: boolean;
   signal: AbortSignal;
   onPart?: (part: LivePart) => void;
   log?: Log;
@@ -520,6 +522,7 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
     gateTasks: opts.gateTasks,
     connectorSeen: opts.connectorSeen,
     computer: opts.computer,
+    browser: opts.browser,
     decidedCallIds: new Set(rows.map((r) => r.toolCallId)),
     onPart: opts.onPart,
     log: opts.log,

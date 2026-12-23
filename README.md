@@ -86,6 +86,7 @@ sudo scripts/setup-host.sh       # Docker Engine, gVisor (runsc), egress rules
 cd agent                         # agent/compose.yaml; needs no .env
 sudo docker compose up -d socket-proxy   # the backend's way to Docker
 sudo docker compose build agent-image    # alfred-agent:latest
+sudo docker compose build browser-image  # alfred-browser:latest
 cd ..
 echo 'DOCKER_HOST=tcp://127.0.0.1:2375' >> .env   # then restart
 ```
@@ -98,10 +99,15 @@ from an agent network to the host itself is dropped. Check them with
 `sudo iptables -S ALFRED-EGRESS` and `sudo iptables -S ALFRED-INPUT`.
 
 The backend never builds the image (the socket proxy denies builds); rebuild it with
-`sudo scripts/build-image.sh` after changing `agent/` (add `--no-cache` for fresh Debian packages), then Reset a computer to use the
-new image. Inside the container, `agent/execd/` is a small HTTP service on port 7000 that runs
+`sudo scripts/build-image.sh` after changing `agent/` or `browser/` (add `--no-cache` for fresh
+Debian packages); it builds both images. Then Reset a computer or browser to use the new image. Inside the container, `agent/execd/` is a small HTTP service on port 7000 that runs
 commands and reads and writes workspace files for the backend; its tests run on the host:
 `npx tsx --test agent/execd/*.test.ts`.
+
+The second image, `alfred-browser`, is for an agent's browser, which runs in a container of its
+own. In it, `browser/browserd/` relays Chromium's debugging connection and the VNC screen to the
+backend on port 7001; its tests run on the host (after `npm ci` in that folder):
+`npx tsx --test browser/browserd/*.test.ts`.
 
 ## Models
 

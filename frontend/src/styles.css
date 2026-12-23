@@ -155,10 +155,11 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .tool-group { display: flex; flex-direction: column; gap: 0.7rem; border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .tool-group h3 { margin: 0; font-size: 0.9rem; font-weight: 600; }
 
-/* Computer (the card is the connectors') */
-.computer { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
-.computer button.danger { margin-left: 0; }
+/* Computer and browser (the card is the connectors') */
+.computer, .browser-settings { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+.computer button.danger, .browser-settings button.danger { margin-left: 0; }
 .computer .actions { flex-wrap: wrap; }
+.browser-settings .actions { flex-wrap: wrap; align-items: center; }
 .computer .badge { align-self: flex-start; }
 .activity-exit-failed { color: var(--danger); opacity: 0.8; }
 .unlock-dialog { width: min(34rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow-wrap: anywhere; }
@@ -192,6 +193,14 @@ pre.file-preview { background: var(--bg); border-radius: 8px; padding: 0.6rem; w
 @media (max-width: 720px) {
   .files-dialog { width: 100%; max-width: 100%; height: 100%; border: none; border-radius: 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
 }
+
+/* Browser view */
+.browser-view { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom)); }
+.browser-view p { margin: 0; }
+.browser-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.browser-screen { flex: 1; min-height: 0; position: relative; }
+.browser-canvas { position: absolute; inset: 0; overflow: hidden; }
+.browser-disconnected { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; background: rgb(0 0 0 / 0.6); border-radius: 8px; }
 
 /* Connectors */
 .connectors { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
@@ -254,6 +263,8 @@ pre.file-preview { background: var(--bg); border-radius: 8px; padding: 0.6rem; w
 /* Mobile: one pane at a time. The 720px breakpoint is duplicated in the theme-color script in index.html. */
 @media (max-width: 720px) {
   .layout { grid-template-columns: 1fr; }
+  .main-header { gap: 0.6rem; }
+  .browser-view { padding-inline: 0.25rem; }
   .layout.show-main .sidebar { display: none; }
   .layout:not(.show-main) main { display: none; }
   .sidebar { border-right: none; }

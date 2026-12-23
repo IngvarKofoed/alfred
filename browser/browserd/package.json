@@ -1,0 +1,20 @@
+{
+  "name": "alfred-browserd",
+  "private": true,
+  "type": "module",
+  "description": "Relay inside an agent's browser container (docs/specs/2026-12-23-agent-browser.md): CDP and VNC over authenticated WebSockets.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "tsx --test '*.test.ts'",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/ws": "8.18.2",
+    "typescript": "7.1.2"
+  }
+}

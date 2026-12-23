@@ -1,0 +1,3 @@
+browserd/node_modules
+browserd/dist
+browserd/*.test.ts

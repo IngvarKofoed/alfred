@@ -69,7 +69,8 @@ export interface DockerApi {
   createContainer(opts: Docker.ContainerCreateOptions): Promise<string>;
   inspectContainer(name: string): Promise<ContainerState>;
   startContainer(name: string): Promise<void>;
-  stopContainer(name: string): Promise<void>;
+  /** Stops with SIGTERM, then SIGKILL after `timeoutS` (default 5 s). */
+  stopContainer(name: string, timeoutS?: number): Promise<void>;
   removeContainer(name: string): Promise<void>;
 }
 
@@ -185,9 +186,9 @@ export function dockerodeApi(host: string, port: number): DockerApi {
         if (statusOf(err) !== 304) throw err; // already running
       }
     },
-    async stopContainer(name) {
+    async stopContainer(name, timeoutS = 5) {
       try {
-        await d.getContainer(name).stop({ t: 5 });
+        await d.getContainer(name).stop({ t: timeoutS });
       } catch (err) {
         if (statusOf(err) !== 304 && statusOf(err) !== 404) throw err;
       }

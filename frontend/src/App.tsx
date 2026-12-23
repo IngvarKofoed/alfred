@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AgentSettings } from './AgentSettings';
 import { Approvals } from './Approvals';
 import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
+import { useBrowserState } from './browserState';
 import { Chat } from './Chat';
 import { EnableNotifications } from './EnableNotifications';
 import { Memory } from './Memory';
@@ -12,7 +13,10 @@ import { Usage } from './Usage';
 import { useTasks } from './tasks';
 import { isUnread, markOpened } from './unread';
 
-type Route = { view: 'home' } | { view: 'new' } | { view: 'approvals' } | { view: 'usage' } | { view: 'chat' | 'settings' | 'tasks' | 'memory'; id: string };
+// Loaded on demand: noVNC is large and runs a codec probe (a top-level await) as it loads.
+const BrowserView = lazy(() => import('./BrowserView'));
+
+type Route = { view: 'home' } | { view: 'new' } | { view: 'approvals' } | { view: 'usage' } | { view: 'chat' | 'settings' | 'tasks' | 'memory' | 'browser'; id: string };
 
 function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
@@ -21,7 +25,8 @@ function parseRoute(hash: string): Route {
   if (parts[0] === 'usage') return { view: 'usage' };
   // `agents/<id>` is the form in push links about a broken connection.
   if ((parts[0] === 'a' || parts[0] === 'agents') && parts[1]) {
-    const view = parts[2] === 'settings' || parts[2] === 'tasks' || parts[2] === 'memory' ? parts[2] : 'chat';
+    const sub = parts[2];
+    const view = sub === 'settings' || sub === 'tasks' || sub === 'memory' || sub === 'browser' ? sub : 'chat';
     return { view, id: parts[1] };
   }
   return { view: 'home' };
@@ -193,6 +198,7 @@ export function App() {
               <a href={`#/a/${current.id}/memory`} aria-current={route.view === 'memory' ? 'page' : undefined}>
                 Memory
               </a>
+              <BrowserLink key={current.id} agentId={current.id} view={route.view} />
               <a href={`#/a/${current.id}/settings`} aria-current={route.view === 'settings' ? 'page' : undefined}>
                 Settings
               </a>
@@ -222,6 +228,10 @@ export function App() {
               />
             ) : route.view === 'memory' ? (
               <Memory key={current.id} agentId={current.id} />
+            ) : route.view === 'browser' ? (
+              <Suspense key={current.id} fallback={<div className="center">Loading…</div>}>
+                <BrowserView agent={current} />
+              </Suspense>
             ) : (
               <ChatLoader
                 key={current.id}
@@ -234,6 +244,21 @@ export function App() {
         )}
       </main>
     </div>
+  );
+}
+
+/** The header link to the Browser view, shown while the browser is on. */
+function BrowserLink({ agentId, view }: { agentId: string; view: Route['view'] }) {
+  const { state, refresh } = useBrowserState(agentId);
+  // It may have been turned on or off in Settings since.
+  useEffect(() => {
+    void refresh();
+  }, [view, refresh]);
+  if (!state?.enabled && view !== 'browser') return null;
+  return (
+    <a href={`#/a/${agentId}/browser`} aria-current={view === 'browser' ? 'page' : undefined}>
+      Browser
+    </a>
   );
 }
 

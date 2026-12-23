@@ -78,7 +78,7 @@ Specified in [specs/2026-12-23-connectors.md](specs/2026-12-23-connectors.md).
 
 Specified in [specs/2026-12-23-agent-computers.md](specs/2026-12-23-agent-computers.md).
 
-- Each agent can have its own **computer**, off by default: a persistent Docker container under gVisor (`runsc`), non-root, with no added capabilities, 2 CPUs, 2 GB memory and 512 processes. It sits on its own network (a subnet from `10.213.0.0/16`), can reach the internet but not the LAN, the tailnet or the host, and holds no secrets. Code only: no browser yet.
+- Each agent can have its own **computer**, off by default: a persistent Docker container under gVisor (`runsc`), non-root, with no added capabilities, 2 CPUs, 2 GB memory and 512 processes. It sits on its own network (a subnet from `10.213.0.0/16`), can reach the internet but not the LAN, the tailnet or the host, and holds no secrets. Code only: the browser has its own container (below).
 - A host setup script installs Docker and gVisor and the egress rules; the backend reaches Docker only through a socket proxy (`DOCKER_HOST`), and you build the agent image yourself.
 - The agent gets four tools: `workspace_list`, `workspace_read` (`read`), `workspace_write` and `workspace_exec` (`write-local`), through an execution service in the container. Files in `/workspace` survive restarts and resets. Commands run one at a time, and every process a command started is killed when it ends.
 - Exec and read output is untrusted. After private connector data, a command needs approval with the exact command shown; a workspace private data was written to stays locked down (every command gated, list and read count as private) until the user unlocks it in the Computer section.
@@ -86,6 +86,18 @@ Specified in [specs/2026-12-23-agent-computers.md](specs/2026-12-23-agent-comput
 - The Computer section in settings turns it on and off, shows its status, and has Restart, Reset (a fresh container, workspace kept), Delete workspace and Unlock.
 - `workspace_show` (`read`, chat only) puts a PNG, JPEG, GIF, WebP or SVG from the workspace into the answer ([specs/2026-12-23-workspace-files.md](specs/2026-12-23-workspace-files.md)). The image is copied into Postgres (at most 10 MB, SVG 2 MB), so it stays after a Reset or a deleted workspace; the model gets back only its id and size.
 - A **Files** dialog in the Computer section browses `/workspace` while the computer is running: images display, text shows as plain text, and any file downloads. File responses have fixed content types from an allowlist and can't run script.
+
+### Agent browser
+
+Specified in [specs/2026-12-23-agent-browser.md](specs/2026-12-23-agent-browser.md).
+
+- Each agent can have its own **browser**, off by default: headful Chromium with a lasting profile in a second container of its own (`alfred-browser-<id>`, image `alfred-browser:latest`), on its own network from the same subnet pool, apart from the computer, so the shell can't reach its debugging connection or cookies. Sign-ins, tabs and cookies survive restarts.
+- The agent browses with `browser_navigate` (http and https only), `browser_snapshot`, `browser_click`, `browser_type`, `browser_press` (named keys only) and `browser_tabs`, through Playwright over CDP. Pages are read as Playwright's AI snapshot with element refs; no screenshots or vision. Page content is untrusted, like `fetch_page`.
+- A click, typing or key the agent declares consequential needs approval, with a card Alfred builds from the live page (URL, title, the element's role and name, the exact text). After private connector data, opening pages, typing and pressing Enter need approval too.
+- **Takeover:** the Browser view (`#/a/<id>/browser`) shows the live picture through noVNC, proxied by the backend. **Take Control** waits for the agent's current browser call; while you hold control, the agent's browser calls fail at once with "the user has control" (no run pauses). Return Control (or 10 minutes without input) hands it back, and the agent's next browser call re-inspects the page instead of acting.
+- `browser_request_takeover` sends a push. When a chat answer asked and you return control, Alfred posts "I've returned control of the browser." and the agent carries on.
+- An answer or run with the browser on gets 50 steps instead of 20.
+- The Browser section in settings turns it on and off, shows its status, and has Restart and Delete profile.
 
 ### Web app
 
@@ -99,7 +111,7 @@ Four screens, responsive for desktop and mobile:
 ### Running it
 
 - Docker Compose with three services: backend, frontend and Postgres. `restart: unless-stopped`.
-- Compose also has the Docker socket proxy (bound to `127.0.0.1:2375`) and a build-only `agent-image` service for the agent computers. The backend on the host is what's built and verified against agent networks; running the backend itself in Compose against them is a known gap.
+- Compose also has the Docker socket proxy (bound to `127.0.0.1:2375`) and build-only `agent-image` and `browser-image` services for the agent computers and browsers. The backend on the host is what's built and verified against agent networks; running the backend itself in Compose against them is a known gap.
 - In local development (`npm run dev`), the backend uses an embedded PGlite database in `data/` when `DATABASE_URL` is not set, so no Postgres install is needed.
 - In local development, Vite serves HTTPS on the machine's Tailscale IP only, with the machine's tailnet certificate (`tailscale cert`). The backend listens on localhost only.
 - `npm run dev:auto` builds the app and serves the build (backend `npm start`, frontend `vite preview` on the same HTTPS address and port 5173), rebuilding when main moves. `npm run dev` keeps live reload.
@@ -119,7 +131,7 @@ Four screens, responsive for desktop and mobile:
 
 ## Out of scope
 
-The browser and takeover in the execution containers, the per-agent outbound domain allowlist, MCP, Redis/BullMQ, durable runs (beyond the approval pause), embeddings and semantic memory search, platform-wide or monthly budgets, quiet hours, authentication.
+The per-agent outbound domain allowlist, screenshots or vision in the browser, browser downloads and uploads, MCP, Redis/BullMQ, durable runs (beyond the approval pause), embeddings and semantic memory search, platform-wide or monthly budgets, quiet hours, authentication.
 
 ## Likely next step
 

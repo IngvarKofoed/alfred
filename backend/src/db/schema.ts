@@ -244,6 +244,8 @@ export type PausedSnapshot = {
   connections?: { kind: string; account: string }[];
   /** The answer had the workspace tools (docs/specs/2026-12-23-agent-computers.md): a resume defines them again, with 50 steps. */
   computer?: boolean;
+  /** The answer had the browser tools (docs/specs/2026-12-23-agent-browser.md): a resume defines them again, with 50 steps. */
+  browser?: boolean;
   /** Task runs: what the scheduler needs when the run ends. */
   scheduled?: boolean;
   scheduleBefore?: Schedule;
@@ -378,6 +380,30 @@ export const agentComputers = pgTable('agent_computers', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export type BrowserStatus = ComputerStatus;
+
+/**
+ * An agent's browser (docs/specs/2026-12-23-agent-browser.md): its own container, network and
+ * profile volume, apart from the computer. At most one per agent. Its subnet comes from the same
+ * pool as the computers' (subnets.ts allocates across both tables).
+ */
+export const agentBrowsers = pgTable('agent_browsers', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  /** The user turned the browser on: the agent gets the browser tools. */
+  enabled: boolean('enabled').notNull().default(false),
+  status: text('status', { enum: ['creating', 'running', 'stopped', 'error'] }).notNull().default('stopped'),
+  error: text('error'),
+  containerId: text('container_id'),
+  /** The browser network's subnet, `10.213.N.0/24`; kept while the row exists. */
+  subnet: text('subnet').notNull().unique(),
+  /** browserd's bearer token. Not encrypted: only the backend can reach browserd. */
+  token: text('token').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 /** Postgres `bytea`; node-postgres returns a Buffer, PGlite a Uint8Array. */
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
   dataType: () => 'bytea',
@@ -413,6 +439,7 @@ export const shownFiles = pgTable(
 
 export type Agent = typeof agents.$inferSelect;
 export type AgentComputer = typeof agentComputers.$inferSelect;
+export type AgentBrowser = typeof agentBrowsers.$inferSelect;
 export type Connection = typeof connections.$inferSelect;
 export type PausedAnswer = typeof pausedAnswers.$inferSelect;
 export type Approval = typeof approvals.$inferSelect;

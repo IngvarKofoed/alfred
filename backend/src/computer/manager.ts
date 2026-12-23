@@ -17,13 +17,11 @@ import {
   type DockerConfig,
   dockerFromEnv,
   EXECD_PORT,
-  MAX_SUBNETS,
   networkName,
   networkSpec,
-  subnetNumber,
-  subnetOf,
   volumeName,
 } from './docker.js';
+import { allocateSubnet, ensureNetwork as ensureNetworkIn, SubnetsExhausted } from '../subnets.js';
 import { type ChangedFile, type ExecdClient, execdClient } from './execd.js';
 
 type Log = (err: unknown, msg: string) => void;
@@ -124,31 +122,23 @@ export function createComputerManager(opts: ManagerOptions = {}) {
   }
 
   /**
-   * Allocates the lowest free subnet and inserts the row; retries when another insert took it.
-   * `taken`: subnets still held by Docker networks, e.g. of an agent deleted while Docker was down.
+   * Allocates the lowest free subnet from the shared pool (subnets.ts: computers, browsers and
+   * Docker's agent networks, behind one lock) and inserts the row.
    */
-  async function insertRow(agentId: string, taken: Set<number> = new Set()): Promise<AgentComputer> {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const used = new Set(
-        (await db.select({ subnet: agentComputers.subnet }).from(agentComputers)).map((r) => subnetNumber(r.subnet)).filter((n) => n !== undefined),
-      );
-      for (const n of taken) used.add(n);
-      let n = 1;
-      while (n <= MAX_SUBNETS && used.has(n)) n++;
-      if (n > MAX_SUBNETS) throw new ComputerError(409, `All ${MAX_SUBNETS} agent networks are in use.`);
-      try {
+  async function insertRow(agentId: string, api: DockerApi): Promise<AgentComputer> {
+    try {
+      return await allocateSubnet(api, async (subnet) => {
         const [r] = await db
           .insert(agentComputers)
-          .values({ agentId, enabled: true, status: 'creating', subnet: subnetOf(n), token: newToken() })
+          .values({ agentId, enabled: true, status: 'creating', subnet, token: newToken() })
           .onConflictDoNothing({ target: agentComputers.agentId })
           .returning();
         return r ?? (await row(agentId))!;
-      } catch (err) {
-        // The subnet was taken meanwhile: pick again.
-        if (!/unique|duplicate/i.test(errorText(err))) throw err;
-      }
+      });
+    } catch (err) {
+      if (err instanceof SubnetsExhausted) throw new ComputerError(409, err.message);
+      throw err;
     }
-    throw new ComputerError(409, 'Couldn\'t allocate a network for the computer; try again.');
   }
 
   const clientOf = (r: AgentComputer): ExecdClient => execdClient(execdUrl(r), r.token);
@@ -169,15 +159,19 @@ export function createComputerManager(opts: ManagerOptions = {}) {
     }
   }
 
-  async function ensureNetwork(api: DockerApi, r: AgentComputer): Promise<void> {
-    if (!(await api.networkExists(networkName(r.agentId)))) await api.createNetwork(networkSpec(r.agentId, r.subnet));
+  /** The network, created when missing; a subnet Docker refuses as overlapping is replaced. */
+  async function ensureNetwork(api: DockerApi, r: AgentComputer): Promise<AgentComputer> {
+    const subnet = await ensureNetworkIn(api, networkName(r.agentId), r.subnet, (s) => networkSpec(r.agentId, s), async (s) => {
+      await update(r.agentId, { subnet: s });
+    });
+    return subnet === r.subnet ? r : { ...r, subnet };
   }
 
   /** A new container from the image with a fresh token, started and healthy. The volume is kept. */
   async function createContainer(api: DockerApi, agentId: string): Promise<AgentComputer> {
-    const r = (await update(agentId, { token: newToken() }))!;
+    let r = (await update(agentId, { token: newToken() }))!;
     await api.removeContainer(containerName(agentId));
-    await ensureNetwork(api, r);
+    r = await ensureNetwork(api, r);
     await api.createVolume(volumeName(agentId), LABELS(agentId));
     const id = await api.createContainer(containerSpec(agentId, r.token, r.subnet, ensureResolvConf()));
     await api.startContainer(containerName(agentId));
@@ -189,7 +183,7 @@ export function createComputerManager(opts: ManagerOptions = {}) {
   async function startExisting(api: DockerApi, r: AgentComputer): Promise<AgentComputer> {
     const c = await api.inspectContainer(containerName(r.agentId));
     if (!c.exists) return createContainer(api, r.agentId);
-    await ensureNetwork(api, r);
+    r = await ensureNetwork(api, r);
     if (!c.running) await api.startContainer(containerName(r.agentId));
     await waitHealthy(r);
     return r;
@@ -377,8 +371,7 @@ export function createComputerManager(opts: ManagerOptions = {}) {
           else {
             // A network left over from an earlier row may have another subnet.
             await api.removeNetwork(networkName(agentId)).catch(() => {});
-            const taken = new Set((await api.alfredSubnets()).map(subnetNumber).filter((n) => n !== undefined));
-            await insertRow(agentId, taken);
+            await insertRow(agentId, api);
           }
           background(agentId, 'enable', (a) => createContainer(a, agentId), api);
           break;

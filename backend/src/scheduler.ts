@@ -18,6 +18,7 @@ import {
   saveRefused,
   setResumer,
 } from './approvals.js';
+import { browserOn, browserTools, withBrowserCard } from './browser/tools.js';
 import { computerOn, withExecCard, workspaceGate, workspaceTools } from './computer/tools.js';
 import { answerPins, connectorDescriber, connectorFlags, connectorTools } from './connectors/connections.js';
 import { taskCostToday } from './cost.js';
@@ -663,10 +664,13 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   const priv = { seen: s ? (s.privateSeen ?? false) : task.privateNotes };
   const pinned = s ? (s.connections ?? []) : await answerPins(runAgent);
   const computer = s ? (s.computer ?? false) : await computerOn(runAgent);
+  const browser = s ? (s.browser ?? false) : await browserOn(runAgent);
   const tools = mergeTools(
     toolsFor(runAgent),
     connectorTools(agent.id, pinned, { untrusted, priv }),
     computer ? workspaceTools(agent.id, { untrusted, priv }) : undefined,
+    // A run's takeover request posts nothing on Return Control: the task continues at its next time.
+    browser ? browserTools(agent, { untrusted, priv }, { source: 'task' }) : undefined,
     // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
     memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
@@ -681,7 +685,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
       },
     }),
   );
-  const describe = withExecCard(connectorDescriber(agent.id, pinned));
+  const describe = withBrowserCard(agent.id, withExecCard(connectorDescriber(agent.id, pinned)));
   const gate = computer ? workspaceGate(agent.id) : undefined;
   // This run's summary and notifications are shown to the next run, like its notes: after private
   // data the task is flagged, so the next run starts locked down (docs/specs/2026-12-23-connectors.md).
@@ -710,6 +714,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
         privateSeen: priv.seen,
         connections: pinned,
         computer,
+        browser,
         scheduled: ctx.scheduled,
         scheduleBefore: s?.scheduleBefore ?? task.schedule,
         scheduleChanged: ctx.state.scheduleChanged,
@@ -723,7 +728,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
 
   if (ctx.paused) {
     const p = ctx.paused;
-    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, signal: ctx.signal, log: ctx.log });
+    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, browser, signal: ctx.signal, log: ctx.log });
     const o = await r.outcome;
     await flagHistory();
     await saveRefused(refusedAt, o.refused).catch((err) => ctx.log(err, 'saving refused calls failed'));
@@ -744,6 +749,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     connectors: connectorFlags(pinned),
     describe,
     computer: gate,
+    browser,
     log: ctx.log,
   });
   const o = await outcome;

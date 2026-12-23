@@ -86,7 +86,12 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
 
   // A paused or resuming answer isn't streamed, so poll until it is done. Any message counts:
   // a task may have posted after the waiting answer.
-  const waiting = messages.some((m) => m.metadata?.status && m.metadata.status !== 'done');
+  // An answer the server started by itself (after Return Control in the browser it posts a user
+  // message and answers it) isn't streamed either: a last message from the user, with no
+  // answer of ours on its way, means one is coming.
+  const waiting =
+    messages.some((m) => m.metadata?.status && m.metadata.status !== 'done') ||
+    (!busy && messages.at(-1)?.role === 'user');
   const poll = useRef(reload);
   poll.current = reload;
   useEffect(() => {

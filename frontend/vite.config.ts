@@ -35,6 +35,9 @@ function appVersion(): string {
   }
 }
 
+/** The backend, with WebSockets (the browser's VNC picture, docs/specs/2026-12-23-agent-browser.md). */
+const api = { '/api': { target: 'http://127.0.0.1:3000', changeOrigin: true, ws: true } };
+
 export default defineConfig(({ command }) => {
   // `vite preview` reports command 'serve' too; only `vite build` skips the binding.
   const bind = command === 'serve' ? devServer() : {};
@@ -44,13 +47,13 @@ export default defineConfig(({ command }) => {
     server: {
       ...bind,
       strictPort: true,
-      proxy: { '/api': 'http://127.0.0.1:3000' },
+      proxy: api,
     },
     preview: {
       ...bind,
       port: 5173,
       strictPort: true,
-      proxy: { '/api': 'http://127.0.0.1:3000' },
+      proxy: api,
     },
   };
 });

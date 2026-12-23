@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createUIMessageStream, pipeUIMessageStreamToResponse } from 'ai';
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
+import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { parseRange, usageReport } from './usage.js';
@@ -16,7 +17,10 @@ import {
   setApprovalLog,
   settleResumes,
 } from './approvals.js';
-import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
+import { leases } from './browser/lease.js';
+import { BrowserError, browsers, createBrowserManager, setBrowserManager } from './browser/manager.js';
+import { browserRoutes } from './browser/routes.js';
+import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, postUserMessage, RETURNED_CONTROL_TEXT, running } from './chat.js';
 import { compact } from './compaction.js';
 import { ComputerError, computers, createComputerManager, LONG_ACTIONS, setComputerManager } from './computer/manager.js';
 import { fileRoutes } from './computer/routes.js';
@@ -62,6 +66,16 @@ configureChat({ stopRun: (id) => void scheduler.stopTask(id).catch((err) => appL
 setApprovalLog(appLog);
 setConnectionLog(appLog);
 setComputerManager(createComputerManager({ log: appLog }));
+setBrowserManager(createBrowserManager({ log: appLog }));
+// The VNC proxy (docs/specs/2026-12-23-agent-browser.md).
+await app.register(fastifyWebsocket);
+// Return Control after a chat answer asked for takeover: the agent carries on by itself, as if
+// the user had said so. A takeover the user started, one a task run asked for, or one that timed
+// out posts nothing.
+leases.current.setReturnHook((agentId, { requested, timedOut }) => {
+  if (requested !== 'chat' || timedOut) return;
+  void postUserMessage(agentId, RETURNED_CONTROL_TEXT).catch((err) => appLog(err, 'resuming the chat after a takeover failed'));
+});
 
 const agentInput = z.object({
   name: z.string().trim().min(1).max(100),
@@ -117,7 +131,7 @@ function checkSelection(provider: string, model: string, level: string): string 
 
 app.setErrorHandler((err, _req, reply) => {
   if (err instanceof ModelSelectionError || err instanceof BadRequest) return badRequest(reply, err.message);
-  if (err instanceof ComputerError) return reply.code(err.code).send({ error: err.message });
+  if (err instanceof ComputerError || err instanceof BrowserError) return reply.code(err.code).send({ error: err.message });
   if (err instanceof ConnectionApiError) {
     return reply.code(err.code).send({ error: err.message, ...(err.status ? { status: err.status } : {}) });
   }
@@ -190,6 +204,8 @@ app.delete<{ Params: { id: string } }>('/api/agents/:id', async (req, reply) => 
   await scheduler.stopAgent(agent.id);
   // Its container, network and workspace volume (docs/specs/2026-12-23-agent-computers.md).
   await computers.current.remove(agent.id);
+  // Its browser container, network and profile volume, and its lease (docs/specs/2026-12-23-agent-browser.md).
+  await browsers.current.remove(agent.id);
   await db.delete(agents).where(eq(agents.id, agent.id));
   return reply.code(204).send();
 });
@@ -591,6 +607,9 @@ app.post<{ Params: { id: string } }>('/api/agents/:id/computer', async (req, rep
 // Images shown in chat, and the Files dialog (docs/specs/2026-12-23-workspace-files.md).
 fileRoutes(app, findAgent);
 
+// The agent's browser: state, actions, the lease and the VNC proxy (docs/specs/2026-12-23-agent-browser.md).
+browserRoutes(app, findAgent);
+
 // ---------------------------------------------------------------------------
 // Tool risk and approvals (docs/specs/2026-12-22-tool-risk-and-approvals.md)
 
@@ -652,6 +671,8 @@ await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 await scheduler.start();
 // Starts the containers of agents whose computer is on; in the background, never throws.
 void computers.current.startAll().catch((err) => appLog(err, 'starting agent computers failed'));
+// And their browsers, connecting Playwright once each is up.
+void browsers.current.startAll().catch((err) => appLog(err, 'starting agent browsers failed'));
 
 let shuttingDown = false;
 async function shutdown(signal: string) {
@@ -662,6 +683,8 @@ async function shutdown(signal: string) {
   for (const c of running.values()) c.abort();
   await scheduler.stop();
   await Promise.race([settleResumes(), new Promise((r) => setTimeout(r, 5_000).unref())]);
+  // Disconnects Playwright; the browsers keep running.
+  await browsers.current.disconnectAll().catch(() => {});
   await app.close();
   process.exit(0);
 }

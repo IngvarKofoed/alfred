@@ -145,6 +145,7 @@ function ActivityLabel({ activity }: { activity: Activity }) {
       </>
     );
   }
+  if (kind === 'browser') return <Detail label={activity.label ?? 'Used the browser'}>{activity.detail}</Detail>;
   if (kind === 'connector') return <Detail label={activity.label ?? 'Used a connector'}>{activity.detail}</Detail>;
   if (kind === 'search') return <Detail label="Searched">{query}</Detail>;
   return <Detail label="Read">{url && <ExternalLink href={url}>{hostAndPath(url)}</ExternalLink>}</Detail>;

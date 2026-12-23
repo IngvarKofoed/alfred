@@ -77,6 +77,31 @@ export type ComputerAction =
   | 'unlock'
   | 'unlock-delete';
 
+/** The agent's browser (docs/specs/2026-12-23-agent-browser.md). */
+export type BrowserState = {
+  /** False when Docker or the browser image is missing; `reason` says which. */
+  available: boolean;
+  reason: string | null;
+  enabled: boolean;
+  status: 'off' | 'creating' | 'running' | 'stopped' | 'error';
+  error: string | null;
+  /** Who may drive the browser. `expiresAt`: when your control returns by itself. */
+  lease: { holder: 'none' | 'agent' | 'user'; since: string | null; expiresAt: string | null };
+  /** The agent asked you to take over. */
+  takeoverRequested: boolean;
+};
+
+export type BrowserAction = 'enable' | 'disable' | 'restart' | 'reset' | 'delete-profile';
+
+/** Take or return control, or report that you're still using it. */
+export type LeaseRequest = { take: boolean } | { activity: true };
+
+/** The browser's picture, as raw RFB over a WebSocket. */
+export function browserVncUrl(agentId: string): string {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${location.host}/api/agents/${agentId}/browser/vnc`;
+}
+
 /** A workspace file changed since the lock. */
 export type LockedFile = { path: string; size: number; modifiedAt: string };
 
@@ -147,10 +172,13 @@ export type ProviderOption = { id: string; name: string; models: ModelOption[] }
 
 export type MemoryAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
 
-/** One thing the agent did (web search, page read, memory, history, connector or computer use, compaction), shown as a row in the answer. */
+/** One thing the agent did (web search, page read, memory, history, connector, computer or browser use, compaction), shown as a row in the answer. */
 export type Activity = {
-  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer';
-  /** Connector: what was done ("Read calendar") and to what ("Thu 7 Jan"). Computer: "Ran" and the command. */
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer' | 'browser';
+  /**
+   * Connector: what was done ("Read calendar") and to what ("Thu 7 Jan"). Computer: "Ran" and the command.
+   * Browser: "Opened" and the site, "Clicked" and the element.
+   */
   label?: string;
   detail?: string;
   /** Computer: an image the agent showed, served from `shownUrl`, and its caption. */
@@ -365,6 +393,11 @@ export const api = {
   computer: (agentId: string) => request<ComputerState>(`/agents/${agentId}/computer`),
   computerAction: (agentId: string, action: ComputerAction) =>
     request<ComputerState>(`/agents/${agentId}/computer`, { method: 'POST', body: JSON.stringify({ action }) }),
+  browser: (agentId: string) => request<BrowserState>(`/agents/${agentId}/browser`),
+  browserAction: (agentId: string, action: BrowserAction) =>
+    request<BrowserState>(`/agents/${agentId}/browser`, { method: 'POST', body: JSON.stringify({ action }) }),
+  browserLease: (agentId: string, body: LeaseRequest) =>
+    request<BrowserState>(`/agents/${agentId}/browser/lease`, { method: 'POST', body: JSON.stringify(body) }),
   lockedFiles: (agentId: string) => request<LockedFile[]>(`/agents/${agentId}/computer/locked-files`),
   /** An empty path is /workspace itself. */
   workspaceFiles: (agentId: string, path: string) =>

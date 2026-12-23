@@ -2,6 +2,7 @@
 # docker-compose.yml so it needs no .env. From this folder:
 #   sudo docker compose up -d socket-proxy   # the backend's only way to Docker
 #   sudo docker compose build agent-image    # the image every agent container runs
+#   sudo docker compose build browser-image  # the image every browser container runs
 name: alfred-agent-infra
 
 services:
@@ -55,4 +56,13 @@ services:
       context: .
       dockerfile: Dockerfile
     # Built, never run: agent containers are created by the backend.
+    scale: 0
+
+  # The agent browser image (docs/specs/2026-12-23-agent-browser.md). Never started, like agent-image.
+  browser-image:
+    image: alfred-browser:latest
+    build:
+      context: ../browser
+      dockerfile: Dockerfile
+    # Built, never run: browser containers are created by the backend.
     scale: 0

@@ -5,6 +5,7 @@
  * reports search and page reading (docs/specs/2026-12-22-web-access.md).
  */
 import type { TextStreamPart, ToolSet } from 'ai';
+import { browserActivity, isBrowserTool } from './browser/names.js';
 import { isWorkspaceTool, workspaceActivity } from './computer/workspace.js';
 import { connectorOfTool } from './connectors/index.js';
 import type { ApprovalStatus } from './db/schema.js';
@@ -17,14 +18,19 @@ export type MemoryActivityAction = 'view' | 'create' | 'str_replace' | 'insert' 
  * or compaction before the answer (docs/specs/2026-12-22-memory-and-compaction.md).
  */
 export type Activity = {
-  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer';
+  kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer' | 'browser';
   /**
    * connector: what the call did, e.g. "Read calendar" (docs/specs/2026-12-23-connectors.md).
    * computer: `Ran`, `Wrote`, `Read`, `Listed` (docs/specs/2026-12-23-agent-computers.md) or
    * `Showed` (docs/specs/2026-12-23-workspace-files.md).
+   * browser: `Opened`, `Read the page`, `Clicked`, `Typed into`, `Pressed`, `Tabs` or
+   * `Asked you to take over` (docs/specs/2026-12-23-agent-browser.md).
    */
   label?: string;
-  /** connector: e.g. the dates read or the event's title. computer: the path, or the command's first 80 characters. */
+  /**
+   * connector: e.g. the dates read or the event's title. computer: the path, or the command's first
+   * 80 characters. browser: the host opened, the element's name, the key, or the reason.
+   */
   detail?: string;
   /** computer, Ran: the command's exit code. */
   exitCode?: number;
@@ -233,6 +239,10 @@ export class AnswerCollector {
           this.computerRow(part.toolCallId, part.toolName, part.input, undefined, 'running');
           return;
         }
+        if (isBrowserTool(part.toolName)) {
+          this.browserRow(part.toolCallId, part.toolName, part.input, undefined, 'running');
+          return;
+        }
         const kind = classify(part.toolName);
         if (kind) this.upsert(part.toolCallId, { kind, ...fromInput(kind, part.input), state: 'running' });
         else this.connectorRow(part.toolCallId, part.toolName, part.input, undefined, 'running');
@@ -242,6 +252,11 @@ export class AnswerCollector {
         if (isWorkspaceTool(part.toolName)) {
           const error = toolError(part.output);
           this.computerRow(part.toolCallId, part.toolName, part.input, part.output, error ? 'error' : 'done', error);
+          return;
+        }
+        if (isBrowserTool(part.toolName)) {
+          const error = toolError(part.output);
+          this.browserRow(part.toolCallId, part.toolName, part.input, part.output, error ? 'error' : 'done', error);
           return;
         }
         const kind = classify(part.toolName);
@@ -298,6 +313,10 @@ export class AnswerCollector {
           this.computerRow(part.toolCallId, part.toolName, part.input, undefined, 'error', errorText(part.error));
           return;
         }
+        if (isBrowserTool(part.toolName)) {
+          this.browserRow(part.toolCallId, part.toolName, part.input, undefined, 'error', errorText(part.error));
+          return;
+        }
         const kind = classify(part.toolName);
         if (!kind) {
           this.connectorRow(part.toolCallId, part.toolName, part.input, undefined, 'error', errorText(part.error));
@@ -325,6 +344,15 @@ export class AnswerCollector {
     const a = workspaceActivity(toolName, asObject(input), output);
     if (!a) return;
     this.upsert(id, { kind: 'computer', label: a.label, detail: a.detail, exitCode: a.exitCode, fileId: a.fileId, caption: a.caption, state, error });
+  }
+
+  /** A browser call's row: "Opened example.com", "Clicked Submit", … */
+  private browserRow(id: string, toolName: string, input: unknown, output: unknown, state: Activity['state'], error?: string): void {
+    const a = browserActivity(toolName, asObject(input), output);
+    if (!a) return;
+    const prev = this.activities.get(id)?.data;
+    // A failed call has no output: keep the detail the running row had.
+    this.upsert(id, { kind: 'browser', label: a.label, detail: output === undefined ? (prev?.detail ?? a.detail) : (a.detail ?? prev?.detail), state, error });
   }
 
   /** Marks rows still running as stopped (the answer was aborted or failed). */

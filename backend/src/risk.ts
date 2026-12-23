@@ -4,6 +4,7 @@
  * `toolRisk` can only raise a level. A `consequential` call never runs without the user's
  * approval. The level is computed in code at call time, so nothing the model reads can lower it.
  */
+import { summarizeBrowser } from './browser/names.js';
 import { summarizeWorkspace } from './computer/workspace.js';
 import type { Agent, RiskLevel } from './db/schema.js';
 
@@ -33,6 +34,9 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 
 type Entry = RiskEntry;
 
+/** A browser action's level: consequential when the agent declares it so (best effort, ARCHITECTURE §5). */
+const declared = (base: RiskLevel) => (input: unknown): RiskLevel => (obj(input).consequential === true ? 'consequential' : base);
+
 /** Every Alfred tool, plus the tools of registered connectors. A tool missing here counts as consequential. */
 export const TOOL_RISK: Record<string, Entry> = {
   fetch_page: { level: 'read', describe: 'Reads a web page.' },
@@ -55,6 +59,20 @@ export const TOOL_RISK: Record<string, Entry> = {
   // Returns no content to the model, only the image's id and size (docs/specs/2026-12-23-workspace-files.md).
   workspace_show: { level: 'read', describe: 'Shows you an image from its computer\'s workspace in the chat.' },
   workspace_exec: { level: 'write-local', describe: 'Runs a shell command on its computer; needs approval after private data was read.' },
+  // The browser (docs/specs/2026-12-23-agent-browser.md). A click, type or key the agent declares
+  // consequential is consequential here; the lockdown raises after private data (navigate, type,
+  // Enter) are in runner.ts levelOf, next to fetch_page.
+  browser_navigate: { level: 'read', describe: 'Opens a web page in its browser; needs approval after private data was read.' },
+  browser_snapshot: { level: 'read', describe: 'Reads the current page of its browser.' },
+  browser_click: { level: 'read', describe: 'Clicks in its browser; needs approval when it declares the click consequential.', risk: declared('read') },
+  browser_type: {
+    level: 'write-local',
+    describe: 'Types into a field in its browser; needs approval when declared consequential or after private data was read.',
+    risk: declared('write-local'),
+  },
+  browser_press: { level: 'read', describe: 'Presses a named key in its browser; needs approval when declared consequential.', risk: declared('read') },
+  browser_tabs: { level: 'read', describe: 'Lists, opens, selects and closes tabs in its browser.' },
+  browser_request_takeover: { level: 'read', describe: 'Asks you, with a push, to take over its browser (e.g. to sign in).' },
 };
 
 /** Tools the provider runs itself: always `read`, never gated; only web access turns them off. */
@@ -164,6 +182,6 @@ export function summarize(toolName: string, input: unknown): string {
       return `Change memory file ${path} (${cmd})`;
     }
     default:
-      return summarizeWorkspace(toolName, input) ?? `Use the tool ${toolName}`;
+      return summarizeWorkspace(toolName, input) ?? summarizeBrowser(toolName, input) ?? `Use the tool ${toolName}`;
   }
 }

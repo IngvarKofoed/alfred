@@ -23,12 +23,18 @@ Ubuntu Host
 │
 ├── Agent Execution Containers (gVisor runtime, network: alfred-agent-<id>)
 │   ├── Agent A
-│   │   ├── Chromium (headful, persistent profile, CDP)
-│   │   ├── Xvfb + Openbox
-│   │   ├── x11vnc + noVNC
 │   │   ├── Execution Service
 │   │   └── Persistent Workspace
 │   ├── Agent B
+│   └── Agent N
+│
+├── Agent Browser Containers (gVisor runtime, network: alfred-browser-<id>)
+│   ├── Agent A
+│   │   ├── Chromium (headful, persistent profile, CDP on localhost)
+│   │   ├── Xvfb + Openbox
+│   │   ├── x11vnc ×2 (view-only, interactive; Unix sockets)
+│   │   ├── browserd (relay: CDP and VNC)
+│   │   └── Browser Profile
 │   └── Agent N
 │
 └── Tailscale (tailscale serve → HTTPS)
@@ -75,7 +81,9 @@ Each agent has a dedicated, persistent Docker container acting as its personal L
 - an **execution service**: a small HTTP service exposing controlled shell, filesystem and browser-proxy operations to the backend
 - a persistent workspace volume and a browser profile volume
 
-The backend controls the browser with Playwright via `chromium.connectOverCDP()`. It does **not** use `launchPersistentContext`, so the browser's lifetime is independent of the Playwright client: the backend can disconnect and reconnect, and the user can take over, without the browser restarting.
+> **The browser has its own container** ([agent browser spec](specs/2026-12-23-agent-browser.md)), not the computer's: `alfred-browser-<id>` on its own network `alfred-browser-<id>` with the volume `alfred-browser-profile-<id>`, so nothing the computer's shell runs (internet code, by design) has a path to the browser's debugging connection or its cookies. It runs Chromium (`--no-sandbox`: under gVisor without capabilities its own sandbox can't start, so gVisor and the container are the sandbox), Xvfb, Openbox, two x11vnc servers on Unix sockets only (view-only and interactive), and `browserd` on port 7001 with a bearer token, the only thing that listens: it relays `/cdp` to Chromium's localhost debugging port and `/vnc/view`, `/vnc/control` to the VNC sockets. Same limits as the computer, plus `ShmSize` 1 GB. Its subnet comes from the same pool as the computers': one allocation function behind a lock in the backend reads both tables and Docker's `alfred.agent` networks. An agent can have either one, both or neither. The noVNC client runs in the web app; the backend proxies its WebSocket to `browserd`.
+
+The backend controls the browser with Playwright via `chromium.connectOverCDP()` (through `browserd`, with its token). It does **not** use `launchPersistentContext`, so the browser's lifetime is independent of the Playwright client: the backend can disconnect and reconnect, and the user can take over, without the browser restarting.
 
 Containers can be restarted or recreated without affecting the agent runtime. Their volumes keep the persistent data.
 
@@ -105,6 +113,8 @@ The agent and the user must never drive the browser at the same time. The backen
 - **Return Control** releases the lease. Before its next action, the agent **takes a fresh page snapshot or screenshot**, because it must not assume the page is unchanged. The run is told what happened, e.g. "The user had control for 3 minutes; re-inspect the page before continuing."
 - The lease is enforced in the backend's browser tool layer and in the noVNC proxy (view-only vs. interactive), not just in the UI.
 
+> **As built** ([agent browser spec](specs/2026-12-23-agent-browser.md)): the lease is in the backend's memory and is `none` after a restart. The agent holds it only for the length of one browser tool call, and calls of one agent run one at a time. While the user holds it, browser tools return "The user has control of the browser" at once: no run pauses and there is no `awaiting_user` state, since runs aren't durable yet. Take Control waits at most 60 s for the agent's current call, else answers 409. After Return Control the agent's next browser call doesn't act; it returns the current page with the note. When a chat answer had asked for takeover (`browser_request_takeover`, which sends a push), Return Control posts the user message "I've returned control of the browser.", which starts an answer. The VNC proxy connects to the view-only or the interactive VNC server by the lease and closes the socket (code 4000) whenever the user gains or loses the lease; it never parses VNC messages. The web app reports the user's input every 30 s at most, since an idle noVNC client's traffic can't be told apart from activity.
+
 ## 5. Tools, approvals and untrusted content
 
 Prompt injection is the main threat. agents read untrusted pages, emails and files while logged in to real accounts.
@@ -122,6 +132,8 @@ Every tool (built-in or MCP) has a risk level set in configuration:
 Approval is decided **per tool and per action**, not per agent. An agent's instructions can never lower a risk level. Approval requests show the exact action and its arguments (e.g. recipient and message body), not the agent's summary of it.
 
 For browser actions, the agent must declare intent before actions that look consequential (clicking a submit, send, buy or delete button), and these go through the same gate. This is best effort. The network policy and dedicated accounts are the hard limits.
+
+As built ([agent browser spec](specs/2026-12-23-agent-browser.md)): `browser_snapshot`, `browser_tabs`, `browser_request_takeover`, `browser_navigate`, `browser_click` and `browser_press` are `read`, `browser_type` is `write-local`; a click, type or key with `consequential: true` is `consequential`. After private connector data, `browser_navigate`, `browser_type` and `browser_press` Enter are `consequential` too (in `levelOf`, next to `fetch_page`). The card is built from the live page: the backend resolves the element ref itself and shows the page URL and title, the element's role and name and, for typing, the exact text; a ref that no longer resolves is refused without asking, and an approved call fails if the element changed. `browser_navigate` opens only `http` and `https`. Page content is untrusted, never private: a signed-in page can still carry data elsewhere by URL, which the gate doesn't cover.
 
 ### Treating content as untrusted
 
@@ -202,7 +214,7 @@ Proactive agents can quietly use a lot of tokens. Every agent has enforced limit
 |---|---|---|
 | Daily cost per agent | configurable, default $10 | runs move to `paused_budget`; notify user |
 | Monthly cost for the whole platform | configurable | all agents pause; notify user |
-| Max steps per run | default 200 (built: 20 per answer or task run, 50 when the agent's computer is on) | run stops and asks the user whether to continue |
+| Max steps per run | default 200 (built: 20 per answer or task run, 50 when the agent's computer or browser is on) | run stops and asks the user whether to continue |
 | Max wall-clock time per run | e.g. 30 min | same as above |
 | Loop detection | the same tool call with the same arguments N times in a row (e.g. 3) | run stops and the user is notified |
 

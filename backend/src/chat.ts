@@ -3,13 +3,16 @@
  * chat answer that paused for approval (docs/specs/2026-12-22-tool-risk-and-approvals.md).
  * The agent's one-answer lock lives here, so a continuing answer holds it like a new one.
  */
+import { randomUUID } from 'node:crypto';
 import type { ModelMessage, UIMessage, UIMessageChunk } from 'ai';
 import { and, eq } from 'drizzle-orm';
 import type { Activity, ChatDataTypes, StoredPart } from './activity.js';
 import {
   addCost,
   addTokens,
+  cancelChatPaused,
   cancelLeftovers,
+  chatBlocked,
   continueAnswer,
   failChatPaused,
   refreshApprovalParts,
@@ -17,6 +20,7 @@ import {
   saveRefused,
   setResumer,
 } from './approvals.js';
+import { browserOn, browserTools, withBrowserCard } from './browser/tools.js';
 import { computerOn, withExecCard, workspaceGate, workspaceTools } from './computer/tools.js';
 import { answerPins, connectorDescriber, connectorFlags, connectorTools, type ContentFlags, type Pinned } from './connectors/connections.js';
 import { activeHistory, chooseCutoff, compact, type CompactResult, latestCompaction, needsCompaction, taskTitles } from './compaction.js';
@@ -24,7 +28,7 @@ import { db } from './db/client.js';
 import { type Agent, agents, messages, type PausedAnswer, pausedAnswers } from './db/schema.js';
 import { toModelMessages } from './history.js';
 import { historyTools } from './historySearch.js';
-import { contextWindowFor, taskSupport } from './llm.js';
+import { contextWindowFor, resolveModel, taskSupport } from './llm.js';
 import { memoryPrompt, memoryTool, WEB_WRITE_BLOCK } from './memory.js';
 import { answerError, errorText, isPaused, maxStepsFor, mergeTools, runAnswer } from './runner.js';
 import { chatTaskTools, openTasks, tasksPrompt } from './taskTools.js';
@@ -61,13 +65,14 @@ export async function chatSystem(agent: Agent): Promise<string> {
 
 /** The tools of one chat answer. */
 export function chatTools(
-  agent: Pick<Agent, 'id' | 'provider' | 'model' | 'webAccess'>,
+  agent: Pick<Agent, 'id' | 'name' | 'provider' | 'model' | 'webAccess'>,
   messageId: string,
   untrusted: { seen: boolean },
   priv: { seen: boolean } = { seen: false },
   pinned: Pinned[] = [],
   connectorSeen: { seen: boolean } = { seen: false },
   computer = false,
+  browser = false,
 ) {
   const support = taskSupport(agent.provider, agent.model);
   const flags: ContentFlags = { untrusted, priv, connector: connectorSeen };
@@ -75,6 +80,7 @@ export function chatTools(
     toolsFor(agent),
     connectorTools(agent.id, pinned, flags),
     computer ? workspaceTools(agent.id, { untrusted, priv }, { show: true }) : undefined,
+    browser ? browserTools(agent, { untrusted, priv }, { source: 'chat' }) : undefined,
     support.ok
       ? chatTaskTools(agent, {
           stopRun: (id) => deps.stopRun(id),
@@ -177,7 +183,8 @@ export async function chatAnswer(
   const pinned = await answerPins(agent);
   const connectorSeen = { seen: false };
   const computer = await computerOn(agent);
-  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen, computer);
+  const browser = await browserOn(agent);
+  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen, computer, browser);
 
   const answer = runAnswer({
     agent,
@@ -188,10 +195,11 @@ export async function chatAnswer(
     untrusted,
     priv,
     connectors: connectorFlags(pinned),
-    describe: withExecCard(connectorDescriber(agent.id, pinned)),
+    describe: withBrowserCard(agent.id, withExecCard(connectorDescriber(agent.id, pinned))),
     gateTasks: true,
     connectorSeen,
     computer: computer ? workspaceGate(agent.id) : undefined,
+    browser,
     onPart: (part) => writer.write({ ...part }),
     log,
   });
@@ -254,6 +262,7 @@ export async function chatAnswer(
           connectorSeen: connectorSeen.seen,
           connections: pinned,
           computer,
+          browser,
         },
         pending: o.pending,
         log,
@@ -270,7 +279,7 @@ export async function chatAnswer(
     return;
   }
 
-  const error = answerError({ ...o, error: o.error ?? streamError }, maxStepsFor(computer));
+  const error = answerError({ ...o, error: o.error ?? streamError }, maxStepsFor(computer, browser));
   if (o.sources.length) writer.write({ type: 'data-sources', id: 'sources', data: { sources: o.sources } });
   writer.write({
     type: 'finish',
@@ -350,7 +359,17 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
   const pinned = s.connections ?? [];
   // The computer it paused with: its tools fail cleanly when it was turned off meanwhile.
   const computer = s.computer ?? false;
-  const tools = chatTools({ id: agent.id, provider: s.provider, model: s.model, webAccess: s.webAccess }, messageId, untrusted, priv, pinned, connectorSeen, computer);
+  const browser = s.browser ?? false;
+  const tools = chatTools(
+    { id: agent.id, name: agent.name, provider: s.provider, model: s.model, webAccess: s.webAccess },
+    messageId,
+    untrusted,
+    priv,
+    pinned,
+    connectorSeen,
+    computer,
+    browser,
+  );
   const log = deps.log;
 
   let started: Awaited<ReturnType<typeof continueAnswer>>;
@@ -360,10 +379,11 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       tools,
       untrusted,
       priv,
-      describe: withExecCard(connectorDescriber(agent.id, pinned)),
+      describe: withBrowserCard(agent.id, withExecCard(connectorDescriber(agent.id, pinned))),
       gateTasks: true,
       connectorSeen,
       computer: computer ? workspaceGate(agent.id) : undefined,
+      browser,
       signal: controller.signal,
       log,
     });
@@ -409,7 +429,7 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
     await db.update(messages).set({ parts: await refreshApprovalParts(o.parts) }).where(eq(messages.id, messageId));
     return;
   }
-  const error = answerError({ ...o, steps: paused.steps + o.steps }, maxStepsFor(computer));
+  const error = answerError({ ...o, steps: paused.steps + o.steps }, maxStepsFor(computer, browser));
   await cancelLeftovers(paused.id);
   await db.delete(pausedAnswers).where(eq(pausedAnswers.id, paused.id));
   await db
@@ -425,6 +445,51 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       status: 'done',
     })
     .where(eq(messages.id, messageId));
+}
+
+/** The user message posted when the user returns control after a chat answer asked for takeover. */
+export const RETURNED_CONTROL_TEXT = 'I\'ve returned control of the browser.';
+
+/**
+ * Posts a user message on the user's behalf and answers it, as a message from the chat would
+ * (docs/specs/2026-12-23-agent-browser.md: "I've returned control of the browser."). Waits for an
+ * answer in progress to finish (at most `waitMs`); cancels a paused chat answer like a new message.
+ * Nobody reads the stream; the open chat polls. Returns whether an answer started.
+ */
+export async function postUserMessage(agentId: string, text: string, opts: { waitMs?: number } = {}): Promise<boolean> {
+  const deadline = Date.now() + (opts.waitMs ?? 5 * 60_000);
+  while (running.has(agentId)) {
+    if (chatShutdown.stopping || Date.now() >= deadline) return false;
+    await sleep(200);
+  }
+  const controller = new AbortController();
+  running.set(agentId, controller);
+  try {
+    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
+    if (!agent) return false;
+    let level: string;
+    try {
+      level = resolveModel(agent.provider, agent.model, agent.level).level;
+    } catch (err) {
+      deps.log(err, 'posting a message: the agent\'s model can\'t be used');
+      return false;
+    }
+    if (await chatBlocked(agentId)) return false;
+    await cancelChatPaused(agentId);
+    const userMessageId = randomUUID();
+    await db.insert(messages).values({ id: userMessageId, agentId, role: 'user', content: text });
+    await chatAnswer(agent, {
+      userMessageId,
+      assistantId: randomUUID(),
+      controller,
+      writer: { write: () => {} },
+      log: deps.log,
+      produced: { provider: agent.provider, model: agent.model, level },
+    });
+    return true;
+  } finally {
+    running.delete(agentId);
+  }
 }
 
 setResumer('chat', resumeChat);
