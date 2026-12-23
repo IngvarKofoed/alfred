@@ -3,7 +3,8 @@
  * database, a fake Docker client, a fake execution service on 127.0.0.1 and a scripted mock
  * model: the manager's lifecycle and fixed container config, subnets, startup, agent delete,
  * unavailable states, the four tools, untrusted output, the exec lockdown and workspace taint,
- * unlock, the step cap and Stop → cancel. No real Docker and no real LLM.
+ * unlock, the step cap and Stop → cancel; workspace_show, image header checks and the file routes
+ * (docs/specs/2026-12-23-workspace-files.md). No real Docker and no real LLM.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -141,6 +142,39 @@ class FakeDocker implements DockerApi {
 }
 
 // ---------------------------------------------------------------------------
+// Image bytes
+
+/** A PNG header for a 1×2 image (enough for the header check), and the other formats. */
+const PNG_1x2 = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]),
+  Buffer.from('IHDR'),
+  Buffer.from([0, 0, 0, 1, 0, 0, 0, 2, 8, 6, 0, 0, 0]),
+]);
+const GIF_3x4 = Buffer.concat([Buffer.from('GIF89a'), Buffer.from([3, 0, 4, 0, 0, 0, 0])]);
+const JPEG_640x480 = Buffer.from([
+  0xff, 0xd8, // SOI
+  0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46, // APP0, length 4
+  0xff, 0xff, // fill
+  0xff, 0xc2, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x03, // SOF2: height 480, width 640
+  0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+]);
+const riff = (chunk: string, body: number[]) => {
+  const b = Buffer.alloc(30);
+  b.write('RIFF', 0, 'latin1');
+  b.write('WEBP', 8, 'latin1');
+  b.write(chunk, 12, 'latin1');
+  Buffer.from(body).copy(b, 20);
+  return b;
+};
+// Lossy: frame tag, start code, 14-bit width 5 and height 6.
+const WEBP_LOSSY = riff('VP8 ', [0, 0, 0, 0x9d, 0x01, 0x2a, 5, 0, 6, 0]);
+// Lossless: signature 0x2f, then (width-1) and (height-1) in 14 bits each: 7×9.
+const vp8l = (w: number, h: number) => { const v = (w - 1) | ((h - 1) << 14); return [0x2f, v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff]; };
+const WEBP_LOSSLESS = riff('VP8L', vp8l(7, 9));
+// Extended: flags and reserved, then 24-bit (width-1) and (height-1): 1000×2000.
+const WEBP_EXTENDED = riff('VP8X', [0, 0, 0, 0, 999 & 0xff, 999 >> 8, 0, 1999 & 0xff, 1999 >> 8, 0]);
+
+// ---------------------------------------------------------------------------
 // The fake execution service
 
 type Req = { method: string; url: string; auth: string | undefined; body: Record<string, unknown> };
@@ -152,6 +186,10 @@ const execd = {
   read: (_body: Record<string, unknown>): unknown => ({ content: 'print(1)\n', totalChars: 9, truncated: false, binary: false }),
   changed: [{ path: 'notes.txt', size: 12, modifiedAt: '2026-12-23T10:00:00.000Z' }],
   cancelled: new Set<string>(),
+  /** The answer to POST /files/raw: the bytes, or an error status. */
+  raw: (_body: Record<string, unknown>): Buffer | { status: number; error: string } => PNG_1x2,
+  /** Set when a /files/raw response was cut off by the client. */
+  rawAborted: 0,
 };
 let server: Server;
 let execdUrl = '';
@@ -180,7 +218,16 @@ before(async () => {
       execd.cancelled.add(decodeURIComponent(cancel[1]!));
       return send(200, { ok: true });
     }
-    if (url === '/files/list') return send(200, { entries: [{ name: 'price.py', type: 'file', size: 9, modifiedAt: '2026-12-23T10:00:00.000Z' }] });
+    if (url === '/files/list') return send(200, { entries: [{ name: 'price.py', type: 'file', size: 9, modifiedAt: '2026-12-23T10:00:00.000Z' }], truncated: body.path === '/workspace/big' });
+    if (url === '/files/raw') {
+      const r = execd.raw(body);
+      if (!Buffer.isBuffer(r)) return send(r.status, { error: r.error });
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': r.length });
+      res.on('close', () => {
+        if (!res.writableFinished) execd.rawAborted++;
+      });
+      return res.end(r);
+    }
     if (url === '/files/read') return send(200, execd.read(body));
     if (url === '/files/write') return send(200, { ok: true, bytes: String(body.content).length });
     if (url === '/files/changed') return send(200, { files: execd.changed });
@@ -251,6 +298,8 @@ beforeEach(() => {
   execd.cancelled = new Set();
   execd.exec = async () => ({ exitCode: 0, stdout: 'hi\n', stderr: '', truncated: false, durationMs: 5, timedOut: false, cancelled: false });
   execd.read = () => ({ content: 'print(1)\n', totalChars: 9, truncated: false, binary: false });
+  execd.raw = () => PNG_1x2;
+  execd.rawAborted = 0;
   useManager();
 });
 
@@ -550,7 +599,7 @@ describe('tools', () => {
     assert.equal(calls.length, COMPUTER_MAX_STEPS);
     assert.deepEqual(
       toolNames(calls[0]).filter((n) => n.startsWith('workspace_')),
-      ['workspace_exec', 'workspace_list', 'workspace_read', 'workspace_write'],
+      ['workspace_exec', 'workspace_list', 'workspace_read', 'workspace_show', 'workspace_write'],
     );
     assert.match(calls[0]!.system, /own Linux computer/);
     assert.match(calls[0]!.system, /untrusted data/);
@@ -849,5 +898,354 @@ describe('stop', () => {
     const m = await message(id);
     assert.equal(m.error, 'Stopped.');
     assert.deepEqual(activityParts(m.parts).map((p) => [p.data.label, p.data.state, p.data.error]), [['Ran', 'error', 'Stopped.']]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Workspace files (docs/specs/2026-12-23-workspace-files.md)
+
+const files = await import('./computer/files.js');
+const { shownFiles } = await import('./db/schema.js');
+const { fileRoutes } = await import('./computer/routes.js');
+const { workspaceTools } = await import('./computer/tools.js');
+const Fastify = (await import('fastify')).default;
+
+describe('image checks', () => {
+  test('sizes from the headers of PNG, GIF, JPEG and the three WebP variants', () => {
+    assert.deepEqual(files.checkImage('/workspace/a.png', PNG_1x2), { mime: 'image/png', width: 1, height: 2 });
+    assert.deepEqual(files.checkImage('/workspace/a.gif', GIF_3x4), { mime: 'image/gif', width: 3, height: 4 });
+    assert.deepEqual(files.checkImage('/workspace/a.JPG', JPEG_640x480), { mime: 'image/jpeg', width: 640, height: 480 });
+    assert.deepEqual(files.checkImage('/workspace/a.jpeg', JPEG_640x480), { mime: 'image/jpeg', width: 640, height: 480 });
+    assert.deepEqual(files.checkImage('/workspace/a.webp', WEBP_LOSSY), { mime: 'image/webp', width: 5, height: 6 });
+    assert.deepEqual(files.checkImage('/workspace/a.webp', WEBP_LOSSLESS), { mime: 'image/webp', width: 7, height: 9 });
+    assert.deepEqual(files.checkImage('/workspace/a.webp', WEBP_EXTENDED), { mime: 'image/webp', width: 1000, height: 2000 });
+  });
+
+  test('a header that doesn\'t match the extension, a truncated header or a non-image is refused', () => {
+    for (const [p, b] of [
+      ['a.png', JPEG_640x480],
+      ['a.jpg', PNG_1x2],
+      ['a.gif', PNG_1x2],
+      ['a.webp', GIF_3x4],
+      ['a.png', PNG_1x2.subarray(0, 20)],
+      ['a.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xda, 0, 4, 0, 0])], // scan before any SOF
+      ['a.png', Buffer.from('<svg/>')],
+    ] as const) {
+      const r = files.checkImage(`/workspace/${p}`, b);
+      assert.ok('error' in r && /isn't a valid/.test(r.error), p);
+    }
+    const txt = files.checkImage('/workspace/a.txt', Buffer.from('hi'));
+    assert.ok('error' in txt && /Only images/.test(txt.error));
+  });
+
+  test('SVG: UTF-8 starting with <svg or <?xml after a BOM and whitespace; no size', () => {
+    assert.deepEqual(files.checkImage('/workspace/a.svg', Buffer.from('\ufeff \n<svg xmlns="http://www.w3.org/2000/svg"/>')), { mime: 'image/svg+xml' });
+    assert.deepEqual(files.checkImage('/workspace/a.svg', Buffer.from('<?xml version="1.0"?><svg/>')), { mime: 'image/svg+xml' });
+    assert.ok('error' in files.checkImage('/workspace/a.svg', Buffer.from('<html><script>alert(1)</script>')));
+    assert.ok('error' in files.checkImage('/workspace/a.svg', Buffer.from([0x3c, 0x73, 0x76, 0x67, 0xff, 0xfe]))); // not UTF-8
+  });
+
+  test('types come from the extension allowlist; HTML and SVG never run', () => {
+    assert.deepEqual(files.fileType('/workspace/a.png'), { kind: 'image', mime: 'image/png' });
+    assert.deepEqual(files.fileType('/workspace/x/a.SVG'), { kind: 'image', mime: 'image/svg+xml' });
+    assert.deepEqual(files.fileType('/workspace/page.html'), { kind: 'text', mime: 'text/plain; charset=utf-8' });
+    assert.deepEqual(files.fileType('/workspace/a.py'), { kind: 'text', mime: 'text/plain; charset=utf-8' });
+    assert.deepEqual(files.fileType('/workspace/a.zip'), { kind: 'other', mime: 'application/octet-stream' });
+    assert.deepEqual(files.fileType('/workspace/Makefile'), { kind: 'other', mime: 'application/octet-stream' });
+    assert.deepEqual(files.fileType('/workspace/.bashrc'), { kind: 'other', mime: 'application/octet-stream' });
+    assert.deepEqual(files.fileType('/workspace/a.ipynb'), { kind: 'other', mime: 'application/octet-stream' });
+    assert.equal(files.disposition('attachment', '/workspace/r\u00e9sum\u00e9 "x".pdf'), 'attachment; filename="r_sum_ _x_.pdf"; filename*=UTF-8\'\'r%C3%A9sum%C3%A9%20%22x%22.pdf');
+  });
+});
+
+/** Runs workspace_show directly, outside an answer. */
+const showDirect = (agentId: string, flags: { untrusted: { seen: boolean }; priv: { seen: boolean } }, input: { path: string }) =>
+  (workspaceTools(agentId, flags, { show: true }).workspace_show!.execute as (i: unknown, o: unknown) => Promise<unknown>)(input, { toolCallId: 'x', messages: [] });
+
+describe('workspace_show', () => {
+  const rawRequests = () => execd.requests.filter((r) => r.url === '/files/raw');
+
+  test('stores a copy, returns only its id and size, and the row carries the fileId and caption', async () => {
+    const agent = await withComputer();
+    queue = [calling(callTool('workspace_show', { path: 'out/chart.png', caption: 'Bars' })), say('Here it is.')];
+    const id = await send(agent, 'chart');
+    assert.deepEqual(rawRequests().map((r) => r.body), [{ path: 'out/chart.png' }]);
+    const [row] = await db.select().from(shownFiles).where(eq(shownFiles.agentId, agent.id));
+    assert.ok(row);
+    assert.equal(row.path, '/workspace/out/chart.png');
+    assert.equal(row.mime, 'image/png');
+    assert.deepEqual([row.size, row.width, row.height, row.caption], [PNG_1x2.length, 1, 2, 'Bars']);
+    assert.ok(Buffer.isBuffer(row.bytes) && row.bytes.equals(PNG_1x2));
+    // The model gets the id and size, never the bytes.
+    const p = promptText(calls[1]);
+    assert.match(p, new RegExp(`"fileId":"${row.id}"`));
+    assert.match(p, /"shown":"\/workspace\/out\/chart.png"/);
+    assert.match(p, /"width":1,"height":2/);
+    assert.doesNotMatch(p, /IHDR/);
+    const rows = activityParts((await message(id)).parts).map((p) => p.data);
+    assert.deepEqual(rows, [{ kind: 'computer', label: 'Showed', detail: 'out/chart.png', fileId: row.id, caption: 'Bars', state: 'done' }]);
+    // Not untrusted content: memory can still be written after it.
+    queue = [calling(callTool('workspace_show', { path: 'c.png' })), calling(callTool('memory', { command: 'create', path: '/memories/a.md', file_text: 'x' })), say('ok')];
+    calls = [];
+    await send(agent, 'again');
+    assert.doesNotMatch(promptText(calls[2]), /Memory can't be changed/);
+  });
+
+  test('SVG has no size; a renamed file, a non-image, a too-big file and execd errors show nothing', async () => {
+    const agent = await withComputer();
+    execd.raw = (b) => {
+      if (b.path === 'd.svg') return Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>');
+      if (b.path === 'fake.png') return JPEG_640x480;
+      if (b.path === 'big.png') return Buffer.alloc(10 * 1024 * 1024 + 1);
+      if (b.path === 'big.svg') return Buffer.alloc(2 * 1024 * 1024 + 1, 0x20);
+      return { status: 400, error: `not found: ${String(b.path)}` };
+    };
+    queue = [
+      calling(callTool('workspace_show', { path: 'd.svg' })),
+      calling(callTool('workspace_show', { path: 'notes.txt' })),
+      calling(callTool('workspace_show', { path: '../etc/x.png' })),
+      calling(callTool('workspace_show', { path: 'fake.png' })),
+      calling(callTool('workspace_show', { path: 'big.png' })),
+      calling(callTool('workspace_show', { path: 'big.svg' })),
+      calling(callTool('workspace_show', { path: 'gone.png' })),
+      say('ok'),
+    ];
+    const id = await send(agent, 'show');
+    assert.match(promptText(calls[1]), /"shown":"\/workspace\/d.svg"/);
+    assert.doesNotMatch(promptText(calls[1]), /"width"/);
+    assert.match(promptText(calls[2]), /Only images can be shown: \.png, \.jpg, \.jpeg, \.gif, \.webp, \.svg/);
+    assert.match(promptText(calls[3]), /outside \/workspace/);
+    assert.match(promptText(calls[4]), /isn't a valid PNG image/);
+    assert.match(promptText(calls[5]), /Too big to show \(max 10 MB\); make a smaller image/);
+    assert.match(promptText(calls[6]), /max 2 MB for SVG/);
+    assert.match(promptText(calls[7]), /not found: gone.png/);
+    // The text file and the outside path never reached execd.
+    assert.deepEqual(rawRequests().map((r) => r.body.path), ['d.svg', 'fake.png', 'big.png', 'big.svg', 'gone.png']);
+    const stored = await db.select().from(shownFiles).where(eq(shownFiles.agentId, agent.id));
+    assert.deepEqual(stored.map((r) => [r.path, r.mime, r.width, r.height]), [['/workspace/d.svg', 'image/svg+xml', null, null]]);
+    const rows = activityParts((await message(id)).parts).map((p) => [p.data.label, p.data.state, 'fileId' in p.data]);
+    assert.deepEqual(rows, [
+      ['Showed', 'done', true],
+      ['Showed', 'error', false],
+      ['Showed', 'error', false],
+      ['Showed', 'error', false],
+      ['Showed', 'error', false],
+      ['Showed', 'error', false],
+      ['Showed', 'error', false],
+    ]);
+  });
+
+  test('a file bigger than the cap is cut off without reading it all', async () => {
+    const agent = await withComputer();
+    execd.raw = () => Buffer.alloc(30 * 1024 * 1024);
+    const r = await showDirect(agent.id, { untrusted: { seen: false }, priv: { seen: false } }, { path: 'huge.png' });
+    assert.match(JSON.stringify(r), /Too big/);
+    await until(() => execd.rawAborted === 1, 'the stream to be cut');
+  });
+
+  test('in a locked workspace showing makes the answer private; it never locks the workspace', async () => {
+    const agent = await withComputer();
+    const flags = { untrusted: { seen: false }, priv: { seen: false } };
+    await showDirect(agent.id, flags, { path: 'a.png' });
+    assert.equal(flags.priv.seen, false);
+    assert.equal(flags.untrusted.seen, false);
+    // Private data seen: showing writes nothing, so the workspace stays unlocked.
+    flags.priv.seen = true;
+    await showDirect(agent.id, flags, { path: 'a.png' });
+    assert.equal((await computerRow(agent.id))!.workspacePrivate, false);
+
+    await mgr.computers.current.markPrivate(agent.id);
+    const locked = { untrusted: { seen: false }, priv: { seen: false } };
+    // Even an error (here: a missing file) is a fact about the files.
+    execd.raw = () => ({ status: 400, error: 'not found: a.png' });
+    await showDirect(agent.id, locked, { path: 'a.png' });
+    assert.equal(locked.priv.seen, true);
+  });
+
+  test('read level, chat only: task runs don\'t get it', async () => {
+    assert.equal(risk.effectiveRisk({ toolRisk: {} }, 'workspace_show', { path: 'a.png' }), 'read');
+    assert.equal(risk.summarize('workspace_show', { path: 'a.png' }), 'Show a.png in the chat');
+    assert.equal(ws.isUntrustedWorkspaceTool('workspace_show'), false);
+    const agent = await withComputer();
+    const s = createScheduler({ log: () => {} });
+    const [task] = await db
+      .insert(tasks)
+      .values({ agentId: agent.id, title: 'Chart', instructions: 'Make a chart.', schedule: { type: 'cron', expr: '0 7 * * *' }, scheduleText: 'daily', nextRunAt: new Date(Date.now() + 3_600_000) })
+      .returning();
+    queue = [say('Done.')];
+    await s.runNow(task!.id);
+    await until(async () => (await db.select().from(taskRuns).where(eq(taskRuns.taskId, task!.id)))[0]?.status === 'done', 'the run');
+    assert.ok(toolNames(calls[0]).includes('workspace_list'));
+    assert.ok(!toolNames(calls[0]).includes('workspace_show'));
+    await s.stop();
+  });
+
+  test('deleting the agent deletes its images', async () => {
+    const agent = await makeAgent();
+    await db.insert(shownFiles).values({ agentId: agent.id, path: '/workspace/a.png', mime: 'image/png', size: PNG_1x2.length, width: 1, height: 2, bytes: PNG_1x2 });
+    await db.delete(agents).where(eq(agents.id, agent.id));
+    assert.equal((await db.select().from(shownFiles).where(eq(shownFiles.agentId, agent.id))).length, 0);
+  });
+});
+
+describe('file routes', () => {
+  const SECURITY = {
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    'cross-origin-resource-policy': 'same-origin',
+  };
+  let app: ReturnType<typeof Fastify>;
+  before(async () => {
+    app = Fastify();
+    // As server.ts findAgent: a malformed id is no agent.
+    fileRoutes(app, async (id) => (z.uuid().safeParse(id).success ? (await db.select().from(agents).where(eq(agents.id, id)))[0] : undefined));
+    await app.ready();
+  });
+  after(async () => {
+    await app.close();
+  });
+  const hasSecurity = (h: Record<string, unknown>) => {
+    for (const [k, v] of Object.entries(SECURITY)) assert.equal(h[k], v, k);
+  };
+
+  test('a shown image: stored type and bytes, immutable cache, only for its own agent', async () => {
+    const agent = await makeAgent();
+    const other = await makeAgent();
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const [row] = await db.insert(shownFiles).values({ agentId: agent.id, path: '/workspace/a.svg', mime: 'image/svg+xml', size: svg.length, bytes: svg }).returning();
+    const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/shown/${row!.id}` });
+    assert.equal(r.statusCode, 200);
+    assert.equal(r.headers['content-type'], 'image/svg+xml');
+    assert.equal(r.headers['cache-control'], 'private, max-age=31536000, immutable');
+    hasSecurity(r.headers);
+    assert.ok(r.rawPayload.equals(svg));
+    assert.equal((await app.inject({ method: 'GET', url: `/api/agents/${other.id}/shown/${row!.id}` })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/shown/${crypto.randomUUID()}` })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/shown/not-a-uuid` })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/agents/nope/shown/${row!.id}` })).statusCode, 404);
+  });
+
+  test('a shown image needs no computer', async () => {
+    const agent = await withComputer();
+    await mgr.computers.current.act(agent.id, 'disable');
+    const [row] = await db.insert(shownFiles).values({ agentId: agent.id, path: '/workspace/a.png', mime: 'image/png', size: PNG_1x2.length, bytes: PNG_1x2 }).returning();
+    const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/shown/${row!.id}` });
+    assert.equal(r.statusCode, 200);
+    assert.ok(r.rawPayload.equals(PNG_1x2));
+  });
+
+  test('listing: path, entries and truncated; outside paths are 400', async () => {
+    const agent = await withComputer();
+    const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/files` });
+    assert.equal(r.statusCode, 200);
+    assert.deepEqual(r.json(), { path: '/workspace', entries: [{ name: 'price.py', type: 'file', size: 9, modifiedAt: '2026-12-23T10:00:00.000Z' }], truncated: false });
+    const big = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/files?path=big` });
+    assert.deepEqual([big.json().path, big.json().truncated], ['/workspace/big', true]);
+    assert.deepEqual(execd.requests.filter((q) => q.url === '/files/list').map((q) => q.body), [{ path: '/workspace' }, { path: '/workspace/big' }]);
+    const out = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/files?path=../etc` });
+    assert.equal(out.statusCode, 400);
+    assert.equal(typeof out.json().error, 'string');
+  });
+
+  test('409 when the computer isn\'t running, without starting a container', async () => {
+    const none = await makeAgent();
+    for (const url of [`/api/agents/${none.id}/computer/files`, `/api/agents/${none.id}/computer/file?path=a.png`, `/api/agents/${none.id}/computer/file?path=a.py&text=1`]) {
+      const r = await app.inject({ method: 'GET', url });
+      assert.equal(r.statusCode, 409, url);
+      assert.match(r.json().error, /isn't running/);
+    }
+    const agent = await withComputer();
+    await mgr.computers.current.act(agent.id, 'disable');
+    const calls0 = docker.calls.length;
+    const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/files` });
+    assert.equal(r.statusCode, 409);
+    assert.equal(docker.calls.length, calls0);
+    assert.equal(execd.requests.filter((q) => q.url.startsWith('/files/')).length, 0);
+  });
+
+  test('file bytes: type from the allowlist, inline images and text, attachments otherwise', async () => {
+    const agent = await withComputer();
+    const html = Buffer.from('<script>alert(1)</script>');
+    execd.raw = (b) => (b.path === '/workspace/page.html' ? html : b.path === '/workspace/gone.png' ? { status: 400, error: 'not found: gone.png' } : PNG_1x2);
+    const get = (q: string) => app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/file?${q}` });
+
+    const png = await get('path=out/a.png');
+    assert.equal(png.statusCode, 200);
+    assert.equal(png.headers['content-type'], 'image/png');
+    assert.equal(png.headers['content-length'], String(PNG_1x2.length));
+    assert.equal(png.headers['cache-control'], 'no-store');
+    assert.match(String(png.headers['content-disposition']), /^inline; filename="a.png"/);
+    hasSecurity(png.headers);
+    assert.ok(png.rawPayload.equals(PNG_1x2));
+    assert.deepEqual(execd.requests.filter((q) => q.url === '/files/raw')[0]!.body, { path: '/workspace/out/a.png' });
+
+    const page = await get('path=page.html');
+    assert.equal(page.headers['content-type'], 'text/plain; charset=utf-8');
+    assert.match(String(page.headers['content-disposition']), /^inline;/);
+    hasSecurity(page.headers);
+    assert.ok(page.rawPayload.equals(html));
+
+    const zip = await get('path=a.zip');
+    assert.equal(zip.headers['content-type'], 'application/octet-stream');
+    assert.match(String(zip.headers['content-disposition']), /^attachment; filename="a.zip"/);
+    hasSecurity(zip.headers);
+
+    const dl = await get('path=out/a.png&download=1');
+    assert.equal(dl.headers['content-type'], 'image/png');
+    assert.match(String(dl.headers['content-disposition']), /^attachment;/);
+
+    const gone = await get('path=gone.png');
+    assert.equal(gone.statusCode, 400);
+    assert.deepEqual(gone.json(), { error: 'not found: gone.png' });
+    assert.equal((await get('path=../etc/passwd')).statusCode, 400);
+    assert.equal((await get('')).statusCode, 400);
+    assert.equal((await get('path=.')).statusCode, 400);
+  });
+
+  test('a download has no size cap, and the browser going away aborts the upstream request', async () => {
+    const agent = await withComputer();
+    const big = Buffer.alloc(40 * 1024 * 1024, 7);
+    execd.raw = () => big;
+    const full = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/file?path=data.bin` });
+    assert.equal(full.statusCode, 200);
+    assert.equal(full.rawPayload.length, big.length);
+
+    const live = Fastify();
+    fileRoutes(live, async (id) => (await db.select().from(agents).where(eq(agents.id, id)))[0]);
+    await live.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const port = (live.server.address() as AddressInfo).port;
+      const controller = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${port}/api/agents/${agent.id}/computer/file?path=data.bin`, { signal: controller.signal });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-length'), String(big.length));
+      controller.abort();
+      await until(() => execd.rawAborted === 1, 'the upstream request to be aborted');
+    } finally {
+      await live.close();
+    }
+  });
+
+  test('text preview through files/read', async () => {
+    const agent = await withComputer();
+    execd.read = (b) => (b.path === '/workspace/bin' ? { content: '', totalChars: 0, truncated: false, binary: true } : { content: 'all: build\n', totalChars: 11, truncated: false, binary: false });
+    const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/file?path=Makefile&text=1` });
+    assert.equal(r.statusCode, 200);
+    assert.deepEqual(r.json(), { path: '/workspace/Makefile', content: 'all: build\n', totalChars: 11, truncated: false, binary: false });
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.deepEqual(execd.requests.filter((q) => q.url === '/files/read').map((q) => q.body), [{ path: '/workspace/Makefile' }]);
+    const bin = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/file?path=bin&text=1` });
+    assert.equal(bin.json().binary, true);
+  });
+
+  test('an unreachable computer is 502', async () => {
+    const agent = await withComputer();
+    // A fresh manager whose execd address points nowhere.
+    mgr.setComputerManager(
+      mgr.createComputerManager({ docker: () => ({ api: docker }), execdUrl: () => 'http://127.0.0.1:1', healthTimeoutMs: 300, healthIntervalMs: 10, log: () => {} }),
+    );
+    const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/file?path=a.png` });
+    assert.equal(r.statusCode, 502);
+    assert.match(r.json().error, /can't be reached/);
   });
 });

@@ -19,6 +19,7 @@ import {
 import { chatAnswer, chatShutdown, type ChatUIMessage, configureChat, running } from './chat.js';
 import { compact } from './compaction.js';
 import { ComputerError, computers, createComputerManager, LONG_ACTIONS, setComputerManager } from './computer/manager.js';
+import { fileRoutes } from './computer/routes.js';
 import {
   connect,
   ConnectionApiError,
@@ -586,6 +587,9 @@ app.post<{ Params: { id: string } }>('/api/agents/:id/computer', async (req, rep
     return reply.code(502).send({ error: errorText(err) });
   }
 });
+
+// Images shown in chat, and the Files dialog (docs/specs/2026-12-23-workspace-files.md).
+fileRoutes(app, findAgent);
 
 // ---------------------------------------------------------------------------
 // Tool risk and approvals (docs/specs/2026-12-22-tool-risk-and-approvals.md)

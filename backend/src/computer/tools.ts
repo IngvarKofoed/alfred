@@ -1,8 +1,9 @@
 /**
- * The four workspace tools (docs/specs/2026-12-23-agent-computers.md). They call the container's
- * execution service, and set and check the workspace taint:
- * - list, read and exec in a locked workspace set `privateSeen` before they run (file names can
- *   carry data too); exec is also gated before it runs, in runner.ts `levelOf`;
+ * The workspace tools (docs/specs/2026-12-23-agent-computers.md), plus `workspace_show` in chat
+ * (docs/specs/2026-12-23-workspace-files.md). They call the container's execution service, and
+ * set and check the workspace taint:
+ * - list, read, show and exec in a locked workspace set `privateSeen` before they run (file names,
+ *   sizes and errors can carry data too); exec is also gated before it runs, in runner.ts `levelOf`;
  * - a write or exec while `privateSeen` is set locks the workspace;
  * - exec and read output is untrusted content (memory guard).
  */
@@ -10,8 +11,11 @@ import { randomUUID } from 'node:crypto';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { Describer } from '../connectors/connections.js';
+import { db } from '../db/client.js';
+import { shownFiles } from '../db/schema.js';
 import { canMixTools } from '../tools.js';
-import type { ExecResult } from './execd.js';
+import type { ExecResult, RawFile } from './execd.js';
+import { checkImage, extensionOf, IMAGE_TYPES, SHOW_MAX_BYTES, SHOW_MAX_SVG_BYTES } from './files.js';
 import { computers } from './manager.js';
 import { execCard, workspacePath } from './workspace.js';
 
@@ -48,10 +52,76 @@ export function execOutput(r: ExecResult, timeoutS: number): Record<string, unkn
   };
 }
 
-export function workspaceTools(agentId: string, flags: WorkspaceFlags): ToolSet {
+/** The whole file, or undefined when it's bigger than max (the stream is then cut). */
+export async function readCapped(file: RawFile, max: number): Promise<Buffer | undefined> {
+  if (file.size > max) {
+    file.stream.destroy();
+    return undefined;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of file.stream) {
+      total += (chunk as Buffer).length;
+      if (total > max) return undefined;
+      chunks.push(chunk as Buffer);
+    }
+  } finally {
+    file.stream.destroy();
+  }
+  return Buffer.concat(chunks);
+}
+
+const SHOWABLE = Object.keys(IMAGE_TYPES).map((e) => `.${e}`).join(', ');
+
+/**
+ * @param opts.show adds `workspace_show`: chat only, since a task run doesn't post into the chat.
+ */
+export function workspaceTools(agentId: string, flags: WorkspaceFlags, opts: { show?: boolean } = {}): ToolSet {
   const client = async () => computers.current.client(agentId);
 
+  const show = tool({
+    description:
+      'Shows the user an image from your workspace in this chat, under your answer. Use it whenever you have made an image the user should see (a chart, a plot, a picture). ' +
+      `Images only: ${SHOWABLE}, at most 10 MB (SVG 2 MB). You don't see the image yourself; you get back its size.`,
+    inputSchema: z.object({
+      path: z.string().min(1).max(4_000).describe('The image, relative to /workspace or absolute under it'),
+      caption: z.string().max(200).optional().describe('A short caption shown under the image'),
+    }),
+    execute: async ({ path, caption }, { abortSignal }) => {
+      const abs = workspacePath(path);
+      if (!abs) return OUTSIDE(path);
+      if (!Object.hasOwn(IMAGE_TYPES, extensionOf(abs))) return { error: `Only images can be shown: ${SHOWABLE}.` };
+      // Its size and errors are facts about the files: a locked workspace makes the answer private.
+      await checkLock(agentId, flags);
+      const c = await client();
+      if ('error' in c) return c;
+      const svg = extensionOf(abs) === 'svg';
+      try {
+        const file = await c.client.raw(path, abortSignal);
+        const bytes = await readCapped(file, svg ? SHOW_MAX_SVG_BYTES : SHOW_MAX_BYTES);
+        if (!bytes) return { error: svg ? 'Too big to show (max 2 MB for SVG); make a smaller image.' : 'Too big to show (max 10 MB); make a smaller image.' };
+        const image = checkImage(abs, bytes);
+        if ('error' in image) return image;
+        const [row] = await db
+          .insert(shownFiles)
+          .values({ agentId, path: abs, mime: image.mime, size: bytes.length, width: image.width ?? null, height: image.height ?? null, caption: caption ?? null, bytes })
+          .returning({ id: shownFiles.id });
+        return {
+          shown: abs,
+          fileId: row!.id,
+          ...(image.width !== undefined ? { width: image.width, height: image.height } : {}),
+          note: 'The user now sees this image in the chat, under your answer.',
+        };
+      } catch (err) {
+        if (abortSignal?.aborted) throw err;
+        return { error: errorText(err) };
+      }
+    },
+  });
+
   return {
+    ...(opts.show ? { workspace_show: show } : {}),
     workspace_list: tool({
       description: 'Lists a directory in your workspace (/workspace on your computer). Without a path, lists /workspace.',
       inputSchema: z.object({ path: z.string().max(4_000).optional().describe('Directory, relative to /workspace or absolute under it') }),

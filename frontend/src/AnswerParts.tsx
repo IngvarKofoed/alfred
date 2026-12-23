@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
-import type { Activity, ApprovalData, ChatMessage, Source } from './api';
+import { shownUrl, type Activity, type ApprovalData, type ChatMessage, type Source } from './api';
 import { ApprovalCard } from './ApprovalCard';
 import { fileName } from './format';
 
@@ -12,10 +12,12 @@ type Block =
 
 /** The answer's text, reasoning and activity rows in order, followed by its sources. */
 export function AnswerParts({
+  agentId,
   parts,
   live,
   onDecided,
 }: {
+  agentId: string;
   parts: ChatMessage['parts'];
   live: boolean;
   /** An approval in this answer was decided, or turned out to be decided already. */
@@ -52,7 +54,7 @@ export function AnswerParts({
             </details>
           );
         }
-        if (block.type === 'activity') return <ActivityRow key={i} activity={block.activity} live={live} />;
+        if (block.type === 'activity') return <ActivityRow key={i} agentId={agentId} activity={block.activity} live={live} />;
         if (block.type === 'approval') {
           return <ApprovalCard key={block.approval.approvalId} {...block.approval} onDecided={onDecided} />;
         }
@@ -78,8 +80,8 @@ export function AnswerParts({
   );
 }
 
-function ActivityRow({ activity, live }: { activity: Activity; live: boolean }) {
-  const { kind, state, error, saved } = activity;
+function ActivityRow({ agentId, activity, live }: { agentId: string; activity: Activity; live: boolean }) {
+  const { kind, state, error, saved, fileId, caption } = activity;
   // A stopped answer can keep rows that never finished; only a live one is still working.
   const working = state === 'running' && live ? '…' : '';
   const failure = state === 'error' && <span className="activity-error"> {error || 'Failed'}</span>;
@@ -99,7 +101,20 @@ function ActivityRow({ activity, live }: { activity: Activity; live: boolean }) 
       <ActivityLabel activity={activity} />
       {working}
       {failure}
+      {fileId && <ShownImage url={shownUrl(agentId, fileId)} alt={caption || activity.detail} caption={caption} />}
     </div>
+  );
+}
+
+/** An image the agent showed: stored by Alfred, unlike markdown images, so it is loaded. */
+function ShownImage({ url, alt, caption }: { url: string; alt?: string; caption?: string }) {
+  return (
+    <figure className="shown">
+      <a href={url} target="_blank" rel="noopener noreferrer">
+        <img src={url} alt={alt ?? 'Image'} loading="lazy" />
+      </a>
+      {caption && <figcaption>{caption}</figcaption>}
+    </figure>
   );
 }
 

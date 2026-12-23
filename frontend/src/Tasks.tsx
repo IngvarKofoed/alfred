@@ -253,7 +253,7 @@ function Runs({ task, reload }: { task: Task; reload: () => Promise<void> }) {
       {!runs && !error && <p className="empty">Loading…</p>}
       {runs?.length === 0 && <p className="empty">No runs yet.</p>}
       {runs?.map((run) => (
-        <Run key={run.id} run={run} reload={reload} />
+        <Run key={run.id} agentId={task.agentId} run={run} reload={reload} />
       ))}
       {more && (
         <button type="button" onClick={loadMore} disabled={loading}>
@@ -264,7 +264,7 @@ function Runs({ task, reload }: { task: Task; reload: () => Promise<void> }) {
   );
 }
 
-function Run({ run, reload }: { run: TaskRun; reload: () => Promise<void> }) {
+function Run({ agentId, run, reload }: { agentId: string; run: TaskRun; reload: () => Promise<void> }) {
   const parts: ChatMessage['parts'] = run.parts ?? (run.content ? [{ type: 'text', text: run.content }] : []);
   return (
     <article className="run">
@@ -278,7 +278,7 @@ function Run({ run, reload }: { run: TaskRun; reload: () => Promise<void> }) {
         {run.cost != null && <span>{money(run.cost)}</span>}
         {run.notifications > 0 && <span className="badge badge-active">notified</span>}
       </div>
-      <AnswerParts parts={parts} live={run.status === 'running'} onDecided={() => void reload()} />
+      <AnswerParts agentId={agentId} parts={parts} live={run.status === 'running'} onDecided={() => void reload()} />
       {run.error && <p className="error">{run.error}</p>}
     </article>
   );

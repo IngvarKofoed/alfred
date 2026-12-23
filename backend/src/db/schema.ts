@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, customType, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { Source, StoredPart } from '../activity.js';
 
 export type RiskLevel = 'read' | 'write-local' | 'consequential';
@@ -377,6 +377,39 @@ export const agentComputers = pgTable('agent_computers', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Postgres `bytea`; node-postgres returns a Buffer, PGlite a Uint8Array. */
+const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
+  dataType: () => 'bytea',
+  fromDriver: (v) => (Buffer.isBuffer(v) ? v : Buffer.from(v.buffer, v.byteOffset, v.byteLength)),
+});
+
+/**
+ * An image the agent showed in chat with `workspace_show` (docs/specs/2026-12-23-workspace-files.md):
+ * a copy of the file's bytes when it was shown, so it outlives a Reset or a deleted workspace.
+ * Served only by `GET /api/agents/:id/shown/:fileId`. No total limit; deleting the agent deletes them.
+ */
+export const shownFiles = pgTable(
+  'shown_files',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    /** The path as shown, absolute under /workspace. */
+    path: text('path').notNull(),
+    /** From the extension's allowlist entry, checked against the header. */
+    mime: text('mime').notNull(),
+    size: integer('size').notNull(),
+    /** Null for SVG. */
+    width: integer('width'),
+    height: integer('height'),
+    caption: text('caption'),
+    bytes: bytea('bytes').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('shown_files_agent_idx').on(t.agentId)],
+);
 
 export type Agent = typeof agents.$inferSelect;
 export type AgentComputer = typeof agentComputers.$inferSelect;

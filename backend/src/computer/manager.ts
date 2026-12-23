@@ -351,6 +351,18 @@ export function createComputerManager(opts: ManagerOptions = {}) {
     },
 
     /**
+     * The execd client for the Files dialog (docs/specs/2026-12-23-workspace-files.md): only while
+     * the computer is running. Never starts a container; a 409 otherwise.
+     */
+    async runningClient(agentId: string): Promise<ExecdClient> {
+      const r = await row(agentId);
+      if (!r?.enabled || busy.has(agentId) || r.status !== 'running') {
+        throw new ComputerError(409, 'The computer isn\'t running. Turn it on to browse its files.');
+      }
+      return clientOf(r);
+    },
+
+    /**
      * One action from the settings page. Long ones (enable, restart, reset, delete-workspace)
      * return at once with status `creating` and continue in the background.
      */

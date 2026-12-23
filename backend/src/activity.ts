@@ -20,13 +20,18 @@ export type Activity = {
   kind: 'search' | 'read' | 'memory' | 'history' | 'compact' | 'connector' | 'computer';
   /**
    * connector: what the call did, e.g. "Read calendar" (docs/specs/2026-12-23-connectors.md).
-   * computer: `Ran`, `Wrote`, `Read` or `Listed` (docs/specs/2026-12-23-agent-computers.md).
+   * computer: `Ran`, `Wrote`, `Read`, `Listed` (docs/specs/2026-12-23-agent-computers.md) or
+   * `Showed` (docs/specs/2026-12-23-workspace-files.md).
    */
   label?: string;
   /** connector: e.g. the dates read or the event's title. computer: the path, or the command's first 80 characters. */
   detail?: string;
   /** computer, Ran: the command's exit code. */
   exitCode?: number;
+  /** computer, Showed: the image, served by `GET /api/agents/:id/shown/:fileId`. */
+  fileId?: string;
+  /** computer, Showed: the caption, shown under the image as plain text. */
+  caption?: string;
   /** search, history: the query. */
   query?: string;
   /** read: the page. */
@@ -319,7 +324,7 @@ export class AnswerCollector {
   private computerRow(id: string, toolName: string, input: unknown, output: unknown, state: Activity['state'], error?: string): void {
     const a = workspaceActivity(toolName, asObject(input), output);
     if (!a) return;
-    this.upsert(id, { kind: 'computer', label: a.label, detail: a.detail, exitCode: a.exitCode, state, error });
+    this.upsert(id, { kind: 'computer', label: a.label, detail: a.detail, exitCode: a.exitCode, fileId: a.fileId, caption: a.caption, state, error });
   }
 
   /** Marks rows still running as stopped (the answer was aborted or failed). */

@@ -6,7 +6,7 @@
 import { posix } from 'node:path';
 
 export const WORKSPACE_ROOT = '/workspace';
-export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'workspace_exec'] as const;
+export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'workspace_exec', 'workspace_show'] as const;
 export type WorkspaceTool = (typeof WORKSPACE_TOOLS)[number];
 
 export function isWorkspaceTool(name: unknown): name is WorkspaceTool {
@@ -49,6 +49,8 @@ export function summarizeWorkspace(toolName: string, input: unknown): string | u
       return `Read ${str(o.path) ?? '?'} in the workspace`;
     case 'workspace_list':
       return `List ${str(o.path) || WORKSPACE_ROOT}`;
+    case 'workspace_show':
+      return `Show ${str(o.path) ?? '?'} in the chat`;
     default:
       return undefined;
   }
@@ -62,7 +64,15 @@ export function execCard(input: unknown): { summary: string; details: Record<str
   };
 }
 
-export type WorkspaceActivity = { label: 'Ran' | 'Wrote' | 'Read' | 'Listed'; detail: string; exitCode?: number };
+export type WorkspaceActivity = {
+  label: 'Ran' | 'Wrote' | 'Read' | 'Listed' | 'Showed';
+  detail: string;
+  exitCode?: number;
+  /** Showed: the `shown_files` row the chat draws under the row (docs/specs/2026-12-23-workspace-files.md). */
+  fileId?: string;
+  /** Showed: shown under the image as plain text. */
+  caption?: string;
+};
 
 /** The activity row of a workspace call: "Ran: <command> — exit N", "Wrote: <path>", … */
 export function workspaceActivity(toolName: string, input: unknown, output: unknown): WorkspaceActivity | undefined {
@@ -78,6 +88,11 @@ export function workspaceActivity(toolName: string, input: unknown, output: unkn
       return { label: 'Read', detail: str(o.path) ?? '' };
     case 'workspace_list':
       return { label: 'Listed', detail: str(o.path) || WORKSPACE_ROOT };
+    case 'workspace_show': {
+      const fileId = str(obj(output).fileId);
+      const caption = str(o.caption);
+      return { label: 'Showed', detail: str(o.path) ?? '', ...(fileId ? { fileId } : {}), ...(caption ? { caption } : {}) };
+    }
     default:
       return undefined;
   }

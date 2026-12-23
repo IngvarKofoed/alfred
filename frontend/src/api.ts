@@ -80,6 +80,22 @@ export type ComputerAction =
 /** A workspace file changed since the lock. */
 export type LockedFile = { path: string; size: number; modifiedAt: string };
 
+/** An entry in a workspace folder. */
+export type WorkspaceEntry = { name: string; type: 'file' | 'dir' | 'symlink' | 'other'; size: number; modifiedAt: string };
+export type WorkspaceListing = { path: string; entries: WorkspaceEntry[]; truncated: boolean };
+/** A text file's preview. */
+export type WorkspaceText = { path: string; content: string; totalChars: number; truncated: boolean; binary: boolean };
+
+/** An image the agent put in an answer. */
+export function shownUrl(agentId: string, fileId: string): string {
+  return `/api/agents/${agentId}/shown/${encodeURIComponent(fileId)}`;
+}
+
+/** A workspace file's bytes; `path` is relative to /workspace. */
+export function workspaceFileUrl(agentId: string, path: string, download = false): string {
+  return `/api/agents/${agentId}/computer/file?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`;
+}
+
 /** What a mail server says a folder is for. */
 export type SpecialUse = '\\Inbox' | '\\Sent' | '\\Trash' | '\\Drafts' | '\\Junk' | '\\Archive';
 
@@ -137,6 +153,9 @@ export type Activity = {
   /** Connector: what was done ("Read calendar") and to what ("Thu 7 Jan"). Computer: "Ran" and the command. */
   label?: string;
   detail?: string;
+  /** Computer: an image the agent showed, served from `shownUrl`, and its caption. */
+  fileId?: string;
+  caption?: string;
   /** Computer: the exit code of a command. */
   exitCode?: number;
   query?: string;
@@ -347,6 +366,11 @@ export const api = {
   computerAction: (agentId: string, action: ComputerAction) =>
     request<ComputerState>(`/agents/${agentId}/computer`, { method: 'POST', body: JSON.stringify({ action }) }),
   lockedFiles: (agentId: string) => request<LockedFile[]>(`/agents/${agentId}/computer/locked-files`),
+  /** An empty path is /workspace itself. */
+  workspaceFiles: (agentId: string, path: string) =>
+    request<WorkspaceListing>(`/agents/${agentId}/computer/files${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  workspaceText: (agentId: string, path: string) =>
+    request<WorkspaceText>(`/agents/${agentId}/computer/file?path=${encodeURIComponent(path)}&text=1`),
   approvals: (status: 'pending' | 'recent') => request<Approval[]>(`/approvals?status=${status}`),
   decideApproval: (id: string, approved: boolean, reason?: string) =>
     request<{ approval: Approval }>(`/approvals/${id}`, { method: 'POST', body: JSON.stringify({ approved, reason }) }),

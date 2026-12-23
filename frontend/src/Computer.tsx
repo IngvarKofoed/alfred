@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type Agent, type ComputerAction, type ComputerState, type LockedFile } from './api';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  api,
+  workspaceFileUrl,
+  type Agent,
+  type ComputerAction,
+  type ComputerState,
+  type LockedFile,
+  type WorkspaceEntry,
+  type WorkspaceListing,
+  type WorkspaceText,
+} from './api';
 import { dateTime } from './format';
 import { useRefresh } from './refresh';
 
@@ -23,6 +33,7 @@ export function Computer({ agent }: { agent: Agent }) {
   const [busy, setBusy] = useState(false);
   const [settling, setSettling] = useState(0);
   const [unlocking, setUnlocking] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const request = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -121,6 +132,11 @@ export function Computer({ agent }: { agent: Agent }) {
               </p>
               {state.enabled && (
                 <div className="actions">
+                  {state.status === 'running' && (
+                    <button type="button" onClick={() => setBrowsing(true)}>
+                      Files
+                    </button>
+                  )}
                   <button type="button" disabled={disabled} onClick={() => void act('restart')}>
                     Restart
                   </button>
@@ -162,6 +178,7 @@ export function Computer({ agent }: { agent: Agent }) {
           {error && <p className="error">{error}</p>}
         </div>
       )}
+      {browsing && <FilesDialog agentId={agent.id} onClose={() => setBrowsing(false)} />}
       {unlocking && (
         <UnlockDialog
           agentId={agent.id}
@@ -239,6 +256,190 @@ function UnlockDialog({ agentId, onClose, onUnlock }: UnlockDialogProps) {
         </button>
       </div>
     </dialog>
+  );
+}
+
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg']);
+/** The backend's text allowlist (backend/src/computer/files.ts `TEXT_EXTENSIONS`); keep them the same. */
+const TEXT_EXTENSIONS = new Set(
+  (
+    'txt md markdown rst csv tsv json jsonl ndjson geojson py pyi js mjs cjs jsx ts mts cts tsx sh bash zsh ' +
+    'log yaml yml toml ini cfg conf env properties html htm css scss xml sql r rb php pl lua go rs ' +
+    'java kt swift c h cc cpp hpp cs diff patch tex gitignore'
+  ).split(' '),
+);
+
+/** How a file opens. One without an extension (Makefile, .gitignore) is tried as text. */
+function fileKind(name: string): 'image' | 'text' | 'other' {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return 'text';
+  const extension = name.slice(dot + 1).toLowerCase();
+  if (IMAGE_EXTENSIONS.has(extension)) return 'image';
+  return TEXT_EXTENSIONS.has(extension) ? 'text' : 'other';
+}
+
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
+function download(agentId: string, path: string) {
+  const link = document.createElement('a');
+  link.href = workspaceFileUrl(agentId, path, true);
+  link.download = baseName(path);
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+/** Where the Files dialog is; paths are relative to /workspace, which is ''. */
+type Place = { type: 'dir' | 'file'; path: string };
+
+/** A read-only browser of the running computer's workspace. */
+function FilesDialog({ agentId, onClose }: { agentId: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [place, setPlace] = useState<Place>({ type: 'dir', path: '' });
+
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal();
+  }, []);
+
+  const segments = place.path ? place.path.split('/') : [];
+  const parent = segments.slice(0, -1).join('/');
+
+  const open = async (entry: WorkspaceEntry) => {
+    const path = place.path ? `${place.path}/${entry.name}` : entry.name;
+    if (entry.type === 'dir') return setPlace({ type: 'dir', path });
+    // The listing doesn't say what a link points to: a folder if it lists as one.
+    if (entry.type === 'symlink') {
+      const isDir = await api.workspaceFiles(agentId, path).then(
+        () => true,
+        () => false,
+      );
+      if (isDir) return setPlace({ type: 'dir', path });
+    }
+    if (fileKind(entry.name) === 'other') download(agentId, path);
+    else setPlace({ type: 'file', path });
+  };
+
+  return (
+    <dialog ref={dialog} className="files-dialog" aria-label="Workspace files" onClose={onClose}>
+      <div className="files-head">
+        <nav className="breadcrumb" aria-label="Path">
+          {['/workspace', ...segments].map((name, i) => (
+            <Fragment key={i}>
+              {i > 0 && <span>/</span>}
+              <button
+                type="button"
+                aria-current={i === segments.length ? 'page' : undefined}
+                disabled={i === segments.length && (i > 0 || place.type === 'dir')}
+                onClick={() => setPlace({ type: 'dir', path: segments.slice(0, i).join('/') })}
+              >
+                {name}
+              </button>
+            </Fragment>
+          ))}
+        </nav>
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {place.type === 'dir' ? (
+        <Folder key={place.path} agentId={agentId} path={place.path} onOpen={(entry) => void open(entry)} />
+      ) : (
+        <>
+          <div className="actions">
+            <button type="button" onClick={() => setPlace({ type: 'dir', path: parent })}>
+              Back
+            </button>
+            <button type="button" onClick={() => download(agentId, place.path)}>
+              Download
+            </button>
+          </div>
+          <FileView key={place.path} agentId={agentId} path={place.path} />
+        </>
+      )}
+    </dialog>
+  );
+}
+
+function Folder({ agentId, path, onOpen }: { agentId: string; path: string; onOpen: (entry: WorkspaceEntry) => void }) {
+  const [listing, setListing] = useState<WorkspaceListing>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let stale = false;
+    api.workspaceFiles(agentId, path).then(
+      (next) => !stale && setListing(next),
+      (err: Error) => !stale && setError(err.message),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [agentId, path]);
+
+  if (error) return <p className="error">{error}</p>;
+  if (!listing) return <p className="empty">Loading…</p>;
+  if (!listing.entries.length) return <p className="empty">This folder is empty.</p>;
+  // Folders first; the backend's order within each.
+  const entries = [...listing.entries].sort((a, b) => Number(b.type === 'dir') - Number(a.type === 'dir'));
+  return (
+    <>
+      {listing.truncated && <p className="hint">Showing the first 1,000 entries</p>}
+      <ul className="files-list">
+        {entries.map((entry) => (
+          <li key={entry.name}>
+            <button type="button" disabled={entry.type === 'other'} onClick={() => onOpen(entry)}>
+              <span>{entry.type === 'dir' ? `${entry.name}/` : entry.name}</span>
+              <small>
+                {entry.type === 'file' && `${fileSize(entry.size)}, `}
+                {entry.type === 'symlink' && 'link, '}
+                {dateTime(entry.modifiedAt)}
+              </small>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** An image or a text preview. */
+function FileView({ agentId, path }: { agentId: string; path: string }) {
+  const image = fileKind(baseName(path)) === 'image';
+  const [text, setText] = useState<WorkspaceText>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (image) return;
+    let stale = false;
+    api.workspaceText(agentId, path).then(
+      (next) => {
+        if (stale) return;
+        setText(next);
+        if (next.binary) download(agentId, path);
+      },
+      (err: Error) => !stale && setError(err.message),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [agentId, path, image]);
+
+  if (error) return <p className="error">{error}</p>;
+  if (image) {
+    return (
+      <div className="file-preview">
+        <img src={workspaceFileUrl(agentId, path)} alt={baseName(path)} onError={() => setError("Couldn't load the image.")} />
+      </div>
+    );
+  }
+  if (!text) return <p className="empty">Loading…</p>;
+  if (text.binary) return <p className="empty">Not a text file, so it was downloaded.</p>;
+  return (
+    <>
+      {text.truncated && <p className="hint">Showing the first 200,000 characters; download for the rest</p>}
+      <pre className="file-preview">{text.content}</pre>
+    </>
   );
 }
 

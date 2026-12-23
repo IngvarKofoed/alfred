@@ -85,6 +85,10 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .reasoning-text { white-space: pre-wrap; border-left: 2px solid var(--border); padding-left: 0.7rem; margin-top: 0.3rem; }
 .activity { color: var(--muted); font-size: 0.85rem; margin: 0.2rem 0; }
 .activity-error { color: var(--danger); }
+.shown { margin: 0.4rem 0 0; }
+.shown a { display: block; width: fit-content; max-width: 100%; }
+.shown img { display: block; max-width: 100%; max-height: 480px; object-fit: contain; border-radius: 8px; }
+.shown figcaption { margin-top: 0.25rem; white-space: pre-wrap; }
 .markdown + .activity, .markdown + .reasoning { margin-top: 0.6rem; }
 .activity + .markdown, .activity + .reasoning { margin-top: 0.6rem; }
 .markdown + .markdown { margin-top: 0.6rem; }
@@ -154,6 +158,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 /* Computer (the card is the connectors') */
 .computer { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
 .computer button.danger { margin-left: 0; }
+.computer .actions { flex-wrap: wrap; }
 .computer .badge { align-self: flex-start; }
 .activity-exit-failed { color: var(--danger); opacity: 0.8; }
 .unlock-dialog { width: min(34rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow-wrap: anywhere; }
@@ -165,6 +170,28 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .unlock-dialog li { padding: 0.35rem 0; border-top: 1px solid var(--border); }
 .unlock-dialog li small { display: block; color: var(--muted); font-size: 0.85rem; }
 .unlock-dialog .actions { flex-wrap: wrap; }
+
+/* Workspace files */
+.files-dialog { width: min(52rem, calc(100% - 2rem)); height: min(42rem, calc(100% - 2rem)); max-height: none; padding: 1rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow-wrap: anywhere; }
+.files-dialog[open] { display: flex; flex-direction: column; gap: 0.75rem; }
+.files-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+.files-dialog p { margin: 0; }
+.files-dialog .hint { color: var(--muted); font-size: 0.875rem; }
+.files-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; min-width: 0; color: var(--muted); }
+.breadcrumb button { border: none; background: none; padding: 0.3rem; color: var(--accent); text-align: left; }
+.breadcrumb button:disabled { color: var(--text); opacity: 1; }
+.files-list { list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto; }
+.files-list li { border-top: 1px solid var(--border); }
+.files-list button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.1rem 0.8rem; width: 100%; border: none; border-radius: 0; background: none; padding: 0.55rem 0.3rem; text-align: left; }
+.files-list button:hover:enabled { background: var(--panel-2); }
+.files-list small { color: var(--muted); font-size: 0.85rem; }
+.file-preview { flex: 1; min-height: 0; margin: 0; overflow: auto; }
+pre.file-preview { background: var(--bg); border-radius: 8px; padding: 0.6rem; white-space: pre-wrap; font: 0.85rem/1.5 ui-monospace, 'SF Mono', Menlo, monospace; }
+.file-preview img { display: block; max-width: 100%; max-height: 100%; margin: 0 auto; object-fit: contain; }
+@media (max-width: 720px) {
+  .files-dialog { width: 100%; max-width: 100%; height: 100%; border: none; border-radius: 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+}
 
 /* Connectors */
 .connectors { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }

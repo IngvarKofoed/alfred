@@ -256,6 +256,64 @@ describe('files', () => {
   });
 });
 
+async function raw(body: unknown, token: string | null = TOKEN) {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (token !== null) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(url + '/files/raw', { method: 'POST', headers, body: JSON.stringify(body) });
+  const bytes = Buffer.from(await res.arrayBuffer());
+  return { status: res.status, type: res.headers.get('content-type'), length: res.headers.get('content-length'), bytes };
+}
+
+describe('files/raw', () => {
+  test('streams a file\'s exact bytes with its length', async () => {
+    const data = Buffer.concat([randomBytes(300_000), Buffer.from([0, 255, 0])]);
+    await fs.writeFile(path.join(root, 'pic.png'), data);
+    const r = await raw({ path: 'pic.png' });
+    assert.equal(r.status, 200);
+    assert.equal(r.type, 'application/octet-stream');
+    assert.equal(r.length, String(data.length));
+    assert.ok(r.bytes.equals(data));
+  });
+  test('an empty file is 200 with no bytes', async () => {
+    await fs.writeFile(path.join(root, 'empty.bin'), '');
+    const r = await raw({ path: 'empty.bin' });
+    assert.equal(r.status, 200);
+    assert.equal(r.bytes.length, 0);
+  });
+  test('needs the token', async () => {
+    assert.equal((await raw({ path: 'pic.png' }, null)).status, 401);
+  });
+  test('a symlink inside the root is followed; one pointing outside is refused', async () => {
+    await fs.writeFile(path.join(root, 'target.txt'), 'inside');
+    await fs.symlink(path.join(root, 'target.txt'), path.join(root, 'in-link.txt'));
+    assert.equal((await raw({ path: 'in-link.txt' })).bytes.toString(), 'inside');
+    const r = await raw({ path: 'secret-link' });
+    assert.equal(r.status, 400);
+    assert.ok(!r.bytes.toString().includes('outside secret'));
+    assert.equal((await raw({ path: '../outside/secret.txt' })).status, 400);
+    assert.equal((await raw({ path: 'out-link/secret.txt' })).status, 400);
+  });
+  test('a directory, a missing file and no path are 400', async () => {
+    await fs.mkdir(path.join(root, 'adir'), { recursive: true });
+    for (const body of [{ path: 'adir' }, { path: '.' }, { path: 'nope.png' }, {}]) {
+      const r = await raw(body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.equal(typeof JSON.parse(r.bytes.toString()).error, 'string');
+    }
+  });
+  test('a FIFO is refused at once instead of hanging', async () => {
+    const fifo = path.join(root, 'pipe.png');
+    await new Promise<void>((resolve, reject) => {
+      const p = spawn('mkfifo', [fifo]);
+      p.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`mkfifo exited ${code}`))));
+      p.once('error', reject);
+    });
+    const r = await raw({ path: 'pipe.png' });
+    assert.equal(r.status, 400);
+    assert.match(JSON.parse(r.bytes.toString()).error, /not a file/);
+  });
+});
+
 describe('exec', () => {
   test('runs bash -lc in the workspace with exit code and output', async () => {
     await fs.mkdir(path.join(root, 'sub'), { recursive: true });

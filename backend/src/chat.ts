@@ -74,7 +74,7 @@ export function chatTools(
   return mergeTools(
     toolsFor(agent),
     connectorTools(agent.id, pinned, flags),
-    computer ? workspaceTools(agent.id, { untrusted, priv }) : undefined,
+    computer ? workspaceTools(agent.id, { untrusted, priv }, { show: true }) : undefined,
     support.ok
       ? chatTaskTools(agent, {
           stopRun: (id) => deps.stopRun(id),

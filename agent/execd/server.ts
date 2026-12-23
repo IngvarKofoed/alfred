@@ -1,5 +1,6 @@
 // HTTP front of execd. Contract: docs/specs/2026-12-23-agent-computers.md and the backend's
-// computer client. JSON in and out; errors are { error } (400 for a bad path or input).
+// computer client. JSON in and out, except /files/raw, which answers with the file's bytes;
+// errors are { error } (400 for a bad path or input).
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
@@ -100,6 +101,27 @@ export async function createExecd(opts: ExecdOptions): Promise<http.Server> {
     send(res, 200, result);
   };
 
+  /** Streams a regular file's bytes; the length is the size when opened, so a growing file can't run on. */
+  const raw = async (body: Record<string, unknown>, res: http.ServerResponse) => {
+    const { fh, size } = await files.openRaw(root, body);
+    if (res.destroyed) return void (await fh.close());
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': size });
+    if (size === 0) {
+      await fh.close();
+      return void res.end();
+    }
+    const stream = fh.createReadStream({ start: 0, end: size - 1 });
+    stream.on('error', () => res.destroy());
+    // A file that shrank meanwhile ends early: cut the response, so the client sees it incomplete.
+    let sent = 0;
+    stream.on('data', (c) => (sent += (c as Buffer).length));
+    stream.on('end', () => {
+      if (sent < size) res.destroy();
+    });
+    res.once('close', () => stream.destroy());
+    stream.pipe(res);
+  };
+
   const server = http.createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://execd');
@@ -117,6 +139,8 @@ export async function createExecd(opts: ExecdOptions): Promise<http.Server> {
           return send(res, 200, await files.list(root, body));
         case '/files/read':
           return send(res, 200, await files.read(root, body));
+        case '/files/raw':
+          return raw(body, res);
         case '/files/write':
           return send(res, 200, await files.write(root, body));
         case '/files/changed':

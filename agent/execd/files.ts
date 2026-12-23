@@ -1,4 +1,4 @@
-// File operations under the workspace root: list, read, write, changed since a time, delete.
+// File operations under the workspace root: list, read, raw bytes, write, changed since a time, delete.
 import { constants, promises as fs } from 'node:fs';
 import type { Stats } from 'node:fs';
 import path from 'node:path';
@@ -106,6 +106,37 @@ export async function read(root: string, body: { path?: unknown; offset?: unknow
   }
   take(decoder.end());
   return { content, totalChars: total, truncated: offset + content.length < total, binary: false };
+}
+
+/**
+ * Opens a regular file for `POST /files/raw`, resolved as `read` resolves paths. Anything else
+ * (a directory, a FIFO, a socket, a device) or a missing file is a 400. Opened non-blocking, so
+ * a FIFO swapped in after the check can't hang the open; the fstat check then refuses it.
+ */
+export async function openRaw(root: string, body: { path?: unknown }): Promise<{ fh: fs.FileHandle; size: number }> {
+  if (body.path === undefined) throw new BadRequest('path is required');
+  const file = await resolveFollow(root, body.path);
+  const notFile = () => new BadRequest(`not a file: ${String(body.path)}`);
+  try {
+    if (!(await fs.stat(file)).isFile()) throw notFile();
+  } catch (err) {
+    if (err instanceof BadRequest) throw err;
+    notFound(err, String(body.path));
+  }
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    notFound(err, String(body.path));
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw notFile();
+    return { fh, size: st.size };
+  } catch (err) {
+    await fh.close();
+    throw err;
+  }
 }
 
 export async function write(root: string, body: { path?: unknown; content?: unknown }) {

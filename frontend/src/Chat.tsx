@@ -45,6 +45,8 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
   const list = useRef<HTMLDivElement>(null);
   /** Set when a reload adds messages while the user is reading further up. */
   const keepPosition = useRef(false);
+  /** Whether the list is scrolled to the end, so images that load late don't push it out of view. */
+  const atBottom = useRef(true);
 
   useEffect(() => {
     if (keepPosition.current) keepPosition.current = false;
@@ -139,12 +141,23 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
 
   return (
     <div className="chat">
-      <div className="messages" ref={list}>
+      <div
+        className="messages"
+        ref={list}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+        }}
+        onLoadCapture={() => {
+          if (atBottom.current) bottom.current?.scrollIntoView({ block: 'end' });
+        }}
+      >
         {messages.length === 0 && <p className="empty">This is the start of your conversation with {agent.name}.</p>}
         {messages.map((m, i) => (
           <Fragment key={m.id}>
             {dividers.get(i)?.map((c) => <Divider key={c.id} compaction={c} />)}
             <MessageView
+              agentId={agent.id}
               message={m}
               providers={providers}
               live={(busy && i === messages.length - 1) || m.metadata?.status === 'resuming'}
@@ -188,6 +201,7 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
 }
 
 type MessageViewProps = {
+  agentId: string;
   message: ChatMessage;
   providers: ProviderOption[];
   /** The answer is still being streamed. */
@@ -195,7 +209,7 @@ type MessageViewProps = {
   onDecided: () => void;
 };
 
-function MessageView({ message, providers, live, onDecided }: MessageViewProps) {
+function MessageView({ agentId, message, providers, live, onDecided }: MessageViewProps) {
   const meta = message.metadata;
 
   if (message.role === 'user') {
@@ -206,7 +220,7 @@ function MessageView({ message, providers, live, onDecided }: MessageViewProps) 
     return (
       <div className="message assistant system-notice">
         <div className="message-label">Alfred notice{meta.taskTitle && ` · ${meta.taskTitle}`}</div>
-        <AnswerParts parts={message.parts} live={false} />
+        <AnswerParts agentId={agentId} parts={message.parts} live={false} />
       </div>
     );
   }
@@ -230,7 +244,7 @@ function MessageView({ message, providers, live, onDecided }: MessageViewProps) 
           )}
         </div>
       )}
-      <AnswerParts parts={message.parts} live={live} onDecided={onDecided} />
+      <AnswerParts agentId={agentId} parts={message.parts} live={live} onDecided={onDecided} />
       {meta?.status === 'resuming' && <div className="activity">Working…</div>}
       {meta?.error && <p className="error">{meta.error}</p>}
       {footer && <div className="meta">{footer}</div>}

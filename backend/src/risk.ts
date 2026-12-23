@@ -52,6 +52,8 @@ export const TOOL_RISK: Record<string, Entry> = {
   workspace_list: { level: 'read', describe: 'Lists a directory in its computer\'s workspace.' },
   workspace_read: { level: 'read', describe: 'Reads a file in its computer\'s workspace.' },
   workspace_write: { level: 'write-local', describe: 'Writes a file in its computer\'s workspace.' },
+  // Returns no content to the model, only the image's id and size (docs/specs/2026-12-23-workspace-files.md).
+  workspace_show: { level: 'read', describe: 'Shows you an image from its computer\'s workspace in the chat.' },
   workspace_exec: { level: 'write-local', describe: 'Runs a shell command on its computer; needs approval after private data was read.' },
 };
 

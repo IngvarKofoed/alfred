@@ -84,6 +84,8 @@ Specified in [specs/2026-12-23-agent-computers.md](specs/2026-12-23-agent-comput
 - Exec and read output is untrusted. After private connector data, a command needs approval with the exact command shown; a workspace private data was written to stays locked down (every command gated, list and read count as private) until the user unlocks it in the Computer section.
 - An answer or run of an agent with its computer on gets 50 steps instead of 20.
 - The Computer section in settings turns it on and off, shows its status, and has Restart, Reset (a fresh container, workspace kept), Delete workspace and Unlock.
+- `workspace_show` (`read`, chat only) puts a PNG, JPEG, GIF, WebP or SVG from the workspace into the answer ([specs/2026-12-23-workspace-files.md](specs/2026-12-23-workspace-files.md)). The image is copied into Postgres (at most 10 MB, SVG 2 MB), so it stays after a Reset or a deleted workspace; the model gets back only its id and size.
+- A **Files** dialog in the Computer section browses `/workspace` while the computer is running: images display, text shows as plain text, and any file downloads. File responses have fixed content types from an allowlist and can't run script.
 
 ### Web app
 
