@@ -3,7 +3,7 @@ import { DefaultChatTransport } from 'ai';
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AnswerParts } from './AnswerParts';
 import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
-import { levelLabel, ModelPicker, type Selection } from './ModelPicker';
+import { levelLabel } from './ModelPicker';
 import { useRefresh } from './refresh';
 
 type Props = {
@@ -11,13 +11,12 @@ type Props = {
   initialMessages: ChatMessage[];
   initialCompactions: Compaction[];
   providers: ProviderOption[];
-  onAgentChange: (agent: Agent) => void;
   /** An answer finished; it may have changed the agent's tasks. */
   onAnswered: () => void;
 };
 
 /** The agent's single, ongoing conversation. Mount with key={agent.id}. */
-export function Chat({ agent, initialMessages, initialCompactions, providers, onAgentChange, onAnswered }: Props) {
+export function Chat({ agent, initialMessages, initialCompactions, providers, onAnswered }: Props) {
   const transport = useMemo(
     () =>
       new DefaultChatTransport<ChatMessage>({
@@ -40,7 +39,6 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
 
   const [compactions, setCompactions] = useState(initialCompactions);
   const [input, setInput] = useState('');
-  const [pickerError, setPickerError] = useState<string>();
   const bottom = useRef<HTMLDivElement>(null);
   const busy = status === 'submitted' || status === 'streaming';
 
@@ -137,24 +135,10 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
     }
   };
 
-  const changeModel = async (sel: Selection) => {
-    setPickerError(undefined);
-    try {
-      onAgentChange(await api.updateAgent(agent.id, sel));
-    } catch (err) {
-      setPickerError((err as Error).message);
-    }
-  };
-
   const dividers = dividerPositions(messages, compactions);
 
   return (
     <div className="chat">
-      <div className="chat-toolbar">
-        <ModelPicker compact providers={providers} value={agent} onChange={changeModel} disabled={busy} />
-        {pickerError && <span className="error">{pickerError}</span>}
-      </div>
-
       <div className="messages" ref={list}>
         {messages.length === 0 && <p className="empty">This is the start of your conversation with {agent.name}.</p>}
         {messages.map((m, i) => (

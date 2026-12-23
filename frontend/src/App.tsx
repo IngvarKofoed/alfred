@@ -5,6 +5,7 @@ import { api, modelName, type Agent, type ChatMessage, type Compaction, type Pro
 import { Chat } from './Chat';
 import { EnableNotifications } from './EnableNotifications';
 import { Memory } from './Memory';
+import { levelLabel } from './ModelPicker';
 import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
 import { Usage } from './Usage';
@@ -181,7 +182,10 @@ export function App() {
               <a href="#/" className="back" aria-label="Back to agents">
                 ‹
               </a>
-              <h2>{current.name}</h2>
+              <h2>
+                {current.name}
+                {route.view === 'chat' && <ModelLabel agent={current} providers={providers} />}
+              </h2>
               {route.view !== 'chat' && <a href={`#/a/${current.id}`}>Chat</a>}
               <a href={`#/a/${current.id}/tasks`} aria-current={route.view === 'tasks' ? 'page' : undefined}>
                 Tasks{activeTasks ? <span className="count">{activeTasks}</span> : null}
@@ -223,7 +227,6 @@ export function App() {
                 key={current.id}
                 agent={current}
                 providers={providers}
-                onAgentChange={upsert}
                 onAnswered={onAnswered}
               />
             )}
@@ -234,11 +237,26 @@ export function App() {
   );
 }
 
+/** The active model and level, read-only; they're changed in Settings. */
+function ModelLabel({ agent, providers }: { agent: Agent; providers: ProviderOption[] }) {
+  const levels =
+    providers.find((p) => p.id === agent.provider)?.models.find((m) => m.id === agent.model)?.levels ?? [];
+  // The stored level falls back to default when the model doesn't offer it, as answers do.
+  const level = levelLabel(levels.includes(agent.level) ? agent.level : 'default');
+  const name = modelName(providers, agent.provider, agent.model);
+  const text = [name, level].filter(Boolean).join(' · ');
+  const description = `Model: ${[name, level].filter(Boolean).join(', ')}. Change in Settings`;
+  return (
+    <a className="model-label" href={`#/a/${agent.id}/settings`} title={description} aria-label={description}>
+      {text}
+    </a>
+  );
+}
+
 /** Loads the stored conversation before mounting Chat, since useChat takes its initial messages once. */
 function ChatLoader(props: {
   agent: Agent;
   providers: ProviderOption[];
-  onAgentChange: (a: Agent) => void;
   onAnswered: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ messages: ChatMessage[]; compactions: Compaction[] }>();
