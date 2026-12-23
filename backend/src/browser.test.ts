@@ -432,7 +432,7 @@ async function send(agent: Agent, text: string): Promise<string> {
 
 const message = async (id: string) => (await db.select().from(messages).where(eq(messages.id, id)))[0]!;
 const approvalsOf = (messageId: string) => db.select().from(approvals).where(eq(approvals.messageId, messageId)).orderBy(asc(approvals.createdAt));
-type ActivityData = { kind: string; label?: string; detail?: string; state: string; error?: string };
+type ActivityData = { kind: string; label?: string; detail?: string; state: string; error?: string; openBrowser?: boolean };
 const activityParts = (parts: unknown) => ((parts ?? []) as { type: string; data: ActivityData }[]).filter((p) => p.type === 'data-activity');
 const promptText = (c: Call | undefined) => JSON.stringify(c?.prompt ?? []);
 const toolNames = (c: Call | undefined) => (c?.tools ?? []).map((t) => t.name).sort();
@@ -714,7 +714,7 @@ describe('tools', () => {
     assert.equal(calls.length, COMPUTER_MAX_STEPS);
     assert.deepEqual(
       toolNames(calls[0]).filter((n) => n.startsWith('browser_')),
-      ['browser_click', 'browser_navigate', 'browser_press', 'browser_request_takeover', 'browser_snapshot', 'browser_tabs', 'browser_type'],
+      ['browser_click', 'browser_navigate', 'browser_press', 'browser_request_takeover', 'browser_show_user', 'browser_snapshot', 'browser_tabs', 'browser_type'],
     );
     assert.match(calls[0]!.system, /your own web browser/);
     assert.match(calls[0]!.system, /untrusted data/);
@@ -907,6 +907,23 @@ describe('gating', () => {
   });
 });
 
+describe('showing the browser', () => {
+  test('browser_show_user puts an Open browser button in the chat: no push, no takeover, chat only', async () => {
+    const agent = await withBrowser();
+    queue = [calling(callTool('browser_show_user', { note: 'The results' })), say('Have a look.')];
+    const id = await send(agent, 'find flights');
+    const rows = activityParts((await message(id)).parts).filter((p) => p.data.kind === 'browser');
+    assert.deepEqual([rows[0]!.data.label, rows[0]!.data.detail, rows[0]!.data.openBrowser, rows[0]!.data.state], ['Shared the browser', 'The results', true, 'done']);
+    assert.deepEqual(pushes, []);
+    assert.equal((await bmgr.browsers.current.state(agent.id)).takeoverRequested, false);
+    assert.equal(lease.leases.current.state(agent.id).holder, 'none');
+    // Task runs have no chat to show it in.
+    const tools = (await import('./browser/tools.js')).browserTools(agent, { untrusted: { seen: false }, priv: { seen: false } } as never, { source: 'task' });
+    assert.equal('browser_show_user' in tools, false);
+    assert.equal('browser_request_takeover' in tools, true);
+  });
+});
+
 describe('takeover request', () => {
   test('a chat answer asks once with a push; Return Control posts the message and the agent carries on', async () => {
     const agent = await withBrowser();
@@ -925,6 +942,7 @@ describe('takeover request', () => {
     const rows = activityParts((await message(id)).parts).filter((p) => p.data.kind === 'browser');
     assert.deepEqual(rows[0]!.data.label, 'Asked you to take over');
     assert.equal(rows[0]!.data.detail, 'Sign in to example.com');
+    assert.equal(rows[0]!.data.openBrowser, true);
     assert.equal((await bmgr.browsers.current.state(agent.id)).takeoverRequested, true);
 
     await l.take(agent.id);

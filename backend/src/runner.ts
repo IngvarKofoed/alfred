@@ -47,7 +47,7 @@ export function preamble(webAccess: boolean, connectors: ConnectorFlags = { untr
   if (browser) {
     lines.push(
       'You have your own web browser with the browser tools: it keeps its sign-ins, cookies and tabs. Pages are read as accessibility snapshots; act on elements by their refs. ' +
-        'Set consequential on clicks, typing or keys that send, submit, buy, post, delete or change settings. When a page needs the user (to sign in or solve a CAPTCHA), ask them with browser_request_takeover; never ask for passwords.',
+        'Set consequential on clicks, typing or keys that send, submit, buy, post, delete or change settings. When a page needs the user (to sign in or solve a CAPTCHA), ask them with browser_request_takeover; never ask for passwords. In a chat answer, to let the user look at the page (to check something or watch), use browser_show_user.',
     );
   }
   if ((webAccess || computer || browser) && !connectors.untrusted) {

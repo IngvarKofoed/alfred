@@ -184,6 +184,8 @@ export type Activity = {
   /** Computer: an image the agent showed, served from `shownUrl`, and its caption. */
   fileId?: string;
   caption?: string;
+  /** browser: the row carries an "Open browser" button. */
+  openBrowser?: boolean;
   /** Computer: the exit code of a command. */
   exitCode?: number;
   query?: string;

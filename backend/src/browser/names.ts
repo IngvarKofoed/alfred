@@ -12,6 +12,7 @@ export const BROWSER_TOOLS = [
   'browser_press',
   'browser_tabs',
   'browser_request_takeover',
+  'browser_show_user',
 ] as const;
 export type BrowserTool = (typeof BROWSER_TOOLS)[number];
 
@@ -20,7 +21,8 @@ export function isBrowserTool(name: unknown): name is BrowserTool {
 }
 
 /** Tools whose results carry page content: untrusted, like fetch_page. */
-export const isUntrustedBrowserTool = (name: unknown) => isBrowserTool(name) && name !== 'browser_request_takeover';
+export const isUntrustedBrowserTool = (name: unknown) =>
+  isBrowserTool(name) && name !== 'browser_request_takeover' && name !== 'browser_show_user';
 
 /** Named keys only, never a printable character: text goes through browser_type. */
 export const BROWSER_KEYS = [
@@ -87,12 +89,15 @@ export function summarizeBrowser(toolName: string, input: unknown): string | und
       return `Tabs: ${str(o.action) ?? '?'}${typeof o.index === 'number' ? ` ${o.index}` : ''}`;
     case 'browser_request_takeover':
       return `Ask you to take over the browser: ${clip(str(o.reason) ?? '')}`;
+    case 'browser_show_user':
+      return `Show you its browser: ${clip(str(o.note) ?? '')}`;
     default:
       return undefined;
   }
 }
 
-export type BrowserActivity = { label: string; detail?: string };
+/** openBrowser: the row carries an "Open browser" button in the chat. */
+export type BrowserActivity = { label: string; detail?: string; openBrowser?: boolean };
 
 /** The activity row of a browser call: "Opened example.com", "Clicked Submit", … */
 export function browserActivity(toolName: string, input: unknown, output: unknown): BrowserActivity | undefined {
@@ -113,7 +118,9 @@ export function browserActivity(toolName: string, input: unknown, output: unknow
     case 'browser_tabs':
       return { label: 'Tabs', detail: [str(o.action), typeof o.index === 'number' ? String(o.index) : undefined].filter(Boolean).join(' ') || undefined };
     case 'browser_request_takeover':
-      return { label: 'Asked you to take over', detail: str(o.reason) ? clip(str(o.reason)!, 120) : undefined };
+      return { label: 'Asked you to take over', detail: str(o.reason) ? clip(str(o.reason)!, 120) : undefined, openBrowser: true };
+    case 'browser_show_user':
+      return { label: 'Shared the browser', detail: str(o.note) ? clip(str(o.note)!, 120) : undefined, openBrowser: true };
     default:
       return undefined;
   }

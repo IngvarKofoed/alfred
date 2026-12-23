@@ -73,6 +73,7 @@ export const TOOL_RISK: Record<string, Entry> = {
   browser_press: { level: 'read', describe: 'Presses a named key in its browser; needs approval when declared consequential.', risk: declared('read') },
   browser_tabs: { level: 'read', describe: 'Lists, opens, selects and closes tabs in its browser.' },
   browser_request_takeover: { level: 'read', describe: 'Asks you, with a push, to take over its browser (e.g. to sign in).' },
+  browser_show_user: { level: 'read', describe: 'Puts an "Open browser" button in the chat, so you can look at its browser.' },
 };
 
 /** Tools the provider runs itself: always `read`, never gated; only web access turns them off. */

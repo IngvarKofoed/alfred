@@ -24,7 +24,7 @@ export type Activity = {
    * computer: `Ran`, `Wrote`, `Read`, `Listed` (docs/specs/2026-12-23-agent-computers.md) or
    * `Showed` (docs/specs/2026-12-23-workspace-files.md).
    * browser: `Opened`, `Read the page`, `Clicked`, `Typed into`, `Pressed`, `Tabs` or
-   * `Asked you to take over` (docs/specs/2026-12-23-agent-browser.md).
+   * `Asked you to take over` (docs/specs/2026-12-23-agent-browser.md) or `Shared the browser`.
    */
   label?: string;
   /**
@@ -38,6 +38,8 @@ export type Activity = {
   fileId?: string;
   /** computer, Showed: the caption, shown under the image as plain text. */
   caption?: string;
+  /** browser, `Asked you to take over` and `Shared the browser`: an "Open browser" button in the chat. */
+  openBrowser?: boolean;
   /** search, history: the query. */
   query?: string;
   /** read: the page. */
@@ -352,7 +354,14 @@ export class AnswerCollector {
     if (!a) return;
     const prev = this.activities.get(id)?.data;
     // A failed call has no output: keep the detail the running row had.
-    this.upsert(id, { kind: 'browser', label: a.label, detail: output === undefined ? (prev?.detail ?? a.detail) : (a.detail ?? prev?.detail), state, error });
+    this.upsert(id, {
+      kind: 'browser',
+      label: a.label,
+      detail: output === undefined ? (prev?.detail ?? a.detail) : (a.detail ?? prev?.detail),
+      ...(a.openBrowser ? { openBrowser: true } : {}),
+      state,
+      error,
+    });
   }
 
   /** Marks rows still running as stopped (the answer was aborted or failed). */

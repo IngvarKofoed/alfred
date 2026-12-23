@@ -315,6 +315,24 @@ export function browserTools(
         };
       },
     }),
+
+    // Chat only: a task run has no chat to put the button in.
+    ...(opts.source === 'chat'
+      ? {
+          browser_show_user: tool({
+            description:
+              'Puts an "Open browser" button in your answer, so the user can look at your browser live: to check what you found, or watch. ' +
+              'No push and no takeover; they can still take control from there. Use it when seeing the page helps more than your description.',
+            inputSchema: z.object({
+              note: z.string().max(300).optional().describe('What to look at, e.g. "The search results for flights to Rome"'),
+            }),
+            execute: async () => {
+              if (!(await browsers.current.enabled(agentId))) return { error: 'The browser is turned off.' };
+              return { shown: true, note: 'The user sees an "Open browser" button under this step.' };
+            },
+          }),
+        }
+      : {}),
   };
 }
 

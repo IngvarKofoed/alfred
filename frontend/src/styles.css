@@ -84,6 +84,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .reasoning summary { cursor: pointer; }
 .reasoning-text { white-space: pre-wrap; border-left: 2px solid var(--border); padding-left: 0.7rem; margin-top: 0.3rem; }
 .activity { color: var(--muted); font-size: 0.85rem; margin: 0.2rem 0; }
+.activity .open-browser { display: inline-block; margin-top: 0.35rem; padding: 0.35rem 0.8rem; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 0.9rem; text-decoration: none; }
 .activity-error { color: var(--danger); }
 .shown { margin: 0.4rem 0 0; }
 .shown a { display: block; width: fit-content; max-width: 100%; }

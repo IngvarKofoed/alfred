@@ -81,7 +81,7 @@ export function AnswerParts({
 }
 
 function ActivityRow({ agentId, activity, live }: { agentId: string; activity: Activity; live: boolean }) {
-  const { kind, state, error, saved, fileId, caption } = activity;
+  const { kind, state, error, saved, fileId, caption, openBrowser } = activity;
   // A stopped answer can keep rows that never finished; only a live one is still working.
   const working = state === 'running' && live ? '…' : '';
   const failure = state === 'error' && <span className="activity-error"> {error || 'Failed'}</span>;
@@ -102,6 +102,13 @@ function ActivityRow({ agentId, activity, live }: { agentId: string; activity: A
       {working}
       {failure}
       {fileId && <ShownImage url={shownUrl(agentId, fileId)} alt={caption || activity.detail} caption={caption} />}
+      {openBrowser && state === 'done' && (
+        <div>
+          <a className="open-browser" href={`#/a/${agentId}/browser`}>
+            Open browser
+          </a>
+        </div>
+      )}
     </div>
   );
 }
