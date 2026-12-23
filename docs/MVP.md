@@ -96,7 +96,7 @@ Specified in [specs/2026-12-23-agent-browser.md](specs/2026-12-23-agent-browser.
 - A click, typing or key the agent declares consequential needs approval, with a card Alfred builds from the live page (URL, title, the element's role and name, the exact text). After private connector data, opening pages, typing and pressing Enter need approval too.
 - **Takeover:** the Browser view (`#/a/<id>/browser`) shows the live picture through noVNC, proxied by the backend. On a touch screen, a **Keyboard** button opens the phone's keyboard while you have control, with a row of special keys (Esc, Tab, arrows, Backspace, Enter). **Take Control** waits for the agent's current browser call; while you hold control, the agent's browser calls fail at once with "the user has control" (no run pauses). Return Control (or 10 minutes without input) hands it back, and the agent's next browser call re-inspects the page instead of acting.
 - `browser_request_takeover` sends a push and puts an **Open browser** button in the chat. When a chat answer asked and you return control, Alfred posts "I've returned control of the browser." and the agent carries on.
-- `browser_show_user` (chat only) puts the same button in an answer, with no push and no takeover, so you can look at what the agent found.
+- `browser_show_user` (chat only) puts the same button in an answer when you ask to see the browser, with no push and no takeover.
 - An answer or run with the browser on gets 50 steps instead of 20.
 - The Browser section in settings turns it on and off, shows its status, and has Restart and Delete profile.
 

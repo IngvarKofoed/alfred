@@ -292,7 +292,7 @@ export function browserTools(
 
     browser_request_takeover: tool({
       description:
-        'Asks the user to take over your browser, e.g. to sign in, solve a CAPTCHA or do a step only they can. They get a push notification that links to the live browser. ' +
+        'Asks the user to take over your browser when a sign-in screen or a CAPTCHA blocks the task. They get a push notification and an "Open browser" button that link to the live browser. ' +
         'At most once per answer. Never ask for passwords; the user signs in themselves.',
       inputSchema: z.object({ reason: z.string().min(1).max(300).describe('What the user should do, e.g. "Sign in to example.com"') }),
       execute: async ({ reason }) => {
@@ -322,7 +322,7 @@ export function browserTools(
           browser_show_user: tool({
             description:
               'Puts an "Open browser" button in your answer, so the user can look at your browser live: to check what you found, or watch. ' +
-              'No push and no takeover; they can still take control from there. Use it when seeing the page helps more than your description.',
+              'No push and no takeover; they can still take control from there. Only when the user asks to see or watch the browser.',
             inputSchema: z.object({
               note: z.string().max(300).optional().describe('What to look at, e.g. "The search results for flights to Rome"'),
             }),
