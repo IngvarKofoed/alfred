@@ -2,6 +2,7 @@ import RFB from '@novnc/novnc';
 import { useEffect, useRef, useState } from 'react';
 import { api, browserVncUrl, type Agent, type BrowserState } from './api';
 import { BROWSER_STATUS_NAMES } from './Browser';
+import { MobileKeyboard } from './MobileKeyboard';
 import { useBrowserState } from './browserState';
 
 const POLL_MS = 2000;
@@ -27,6 +28,10 @@ export default function BrowserView({ agent }: { agent: Agent }) {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const lastActivity = useRef(0);
+  const client = useRef<RFB | null>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  // Touch screens only: elsewhere a real keyboard types straight into the picture.
+  const [touch] = useState(() => window.matchMedia('(pointer: coarse)').matches);
 
   useEffect(() => {
     const timer = setInterval(() => void refresh(), POLL_MS);
@@ -93,7 +98,25 @@ export default function BrowserView({ agent }: { agent: Agent }) {
       {inControl && state.lease.expiresAt && <Countdown until={state.lease.expiresAt} />}
       {loadError && <p className="error">{loadError}</p>}
       {error && <p className="error">{error}</p>}
-      <Screen agentId={agent.id} viewOnly={!inControl} onInput={onInput} onLeaseChange={() => void refresh()} />
+      {inControl && touch && (
+        <MobileKeyboard
+          send={(keysym) => {
+            if (!client.current) return false;
+            client.current.sendKey(keysym, null);
+            onInput();
+            return true;
+          }}
+          onOpenChange={setKeyboardOpen}
+        />
+      )}
+      <Screen
+        agentId={agent.id}
+        viewOnly={!inControl}
+        keepFocus={inControl && keyboardOpen}
+        clientRef={client}
+        onInput={onInput}
+        onLeaseChange={() => void refresh()}
+      />
     </div>
   );
 }
@@ -116,16 +139,28 @@ function Countdown({ until }: { until: string }) {
   );
 }
 
-type ScreenProps = { agentId: string; viewOnly: boolean; onInput: () => void; onLeaseChange: () => void };
+type ScreenProps = {
+  agentId: string;
+  viewOnly: boolean;
+  /**
+   * The on-screen keyboard is open: taps on the picture mustn't take the focus from its field
+   * (noVNC focuses its canvas on every touch, which would close the phone's keyboard).
+   */
+  keepFocus: boolean;
+  /** Set to the noVNC client while it is connected, for the on-screen keyboard. */
+  clientRef: React.MutableRefObject<RFB | null>;
+  onInput: () => void;
+  onLeaseChange: () => void;
+};
 
 /** The noVNC picture. Reconnects by itself when the lease changes. */
-function Screen({ agentId, viewOnly, onInput, onLeaseChange }: ScreenProps) {
+function Screen({ agentId, viewOnly, keepFocus, clientRef, onInput, onLeaseChange }: ScreenProps) {
   const target = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB>(null);
   const [attempt, setAttempt] = useState(0);
   const [disconnected, setDisconnected] = useState(false);
-  const latest = useRef({ viewOnly, onInput, onLeaseChange });
-  latest.current = { viewOnly, onInput, onLeaseChange };
+  const latest = useRef({ viewOnly, keepFocus, onInput, onLeaseChange });
+  latest.current = { viewOnly, keepFocus, onInput, onLeaseChange };
 
   useEffect(() => {
     let disposed = false;
@@ -148,12 +183,20 @@ function Screen({ agentId, viewOnly, onInput, onLeaseChange }: ScreenProps) {
     client.scaleViewport = true;
     client.resizeSession = false;
     client.viewOnly = latest.current.viewOnly;
+    client.focusOnClick = !latest.current.keepFocus;
     client.background = 'transparent';
     rfb.current = client;
+    client.addEventListener('connect', () => {
+      if (!disposed) clientRef.current = client;
+    });
+    client.addEventListener('disconnect', () => {
+      if (clientRef.current === client) clientRef.current = null;
+    });
     setDisconnected(false);
     return () => {
       disposed = true;
       rfb.current = null;
+      if (clientRef.current === client) clientRef.current = null;
       // A closed socket has already made noVNC tear itself down.
       if (!closed) client.disconnect();
     };
@@ -162,6 +205,10 @@ function Screen({ agentId, viewOnly, onInput, onLeaseChange }: ScreenProps) {
   useEffect(() => {
     if (rfb.current) rfb.current.viewOnly = viewOnly;
   }, [viewOnly]);
+
+  useEffect(() => {
+    if (rfb.current) rfb.current.focusOnClick = !keepFocus;
+  }, [keepFocus]);
 
   // Capture phase: noVNC stops these events at its canvas.
   useEffect(() => {
