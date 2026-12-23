@@ -98,7 +98,7 @@ from an agent network to the host itself is dropped. Check them with
 `sudo iptables -S ALFRED-EGRESS` and `sudo iptables -S ALFRED-INPUT`.
 
 The backend never builds the image (the socket proxy denies builds); rebuild it with
-`sudo docker compose build agent-image` in `agent/` after changing it, then Reset a computer to use the
+`sudo scripts/build-image.sh` after changing `agent/` (add `--no-cache` for fresh Debian packages), then Reset a computer to use the
 new image. Inside the container, `agent/execd/` is a small HTTP service on port 7000 that runs
 commands and reads and writes workspace files for the backend; its tests run on the host:
 `npx tsx --test agent/execd/*.test.ts`.
