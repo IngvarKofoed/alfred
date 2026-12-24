@@ -480,6 +480,12 @@ describe('chunking and cost', () => {
     assert.match(user, /<<<UNTRUSTED-[0-9a-f]{16}>>>/);
     assert.match(user, /<<<END-UNTRUSTED-[0-9a-f]{16}>>>/);
   });
+
+  test('the system prompt says a name alone passes', () => {
+    assert.ok(sc.SCREENER_SYSTEM.includes('PDF BOT'));
+    assert.ok(sc.SCREENER_SYSTEM.includes('passes on its own'));
+    assert.ok(!sc.SCREENER_SYSTEM.includes('by name or role'));
+  });
 });
 
 describe('which tools are screened', () => {
