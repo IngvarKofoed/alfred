@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, customType, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, customType, index, integer, jsonb, numeric, pgTable, primaryKey, smallint, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { Source, StoredPart } from '../activity.js';
 
 export type RiskLevel = 'read' | 'write-local' | 'consequential';
@@ -15,6 +15,12 @@ export const agents = pgTable('agents', {
   level: text('level').notNull().default('default'),
   /** Search the web and read pages (docs/specs/2026-12-22-web-access.md). */
   webAccess: boolean('web_access').notNull().default(true),
+  /**
+   * The agent's chosen look: a Lucide icon name (null: the letter) and a tile hue 0–359 (null: hashed
+   * from the id). See docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md.
+   */
+  icon: text('icon'),
+  hue: smallint('hue'),
   /** When the owner last had this chat on screen, by the database clock (docs/specs/2026-12-23-app-icon-badge-on-ios.md). */
   seenAt: timestamp('seen_at', { withTimezone: true }),
   /** Daily cap on task-run cost in USD; chat isn't counted (docs/specs/2026-12-22-scheduled-tasks.md). */

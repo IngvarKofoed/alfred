@@ -44,7 +44,7 @@ export function Approvals({ onRefresh }: { /** For the badge. */ onRefresh: () =
       onDecided={() => void reload()}
       origin={
         <>
-          <Monogram agent={{ id: a.agentId, name: a.agentName }} size="sm" />
+          <Monogram agent={{ id: a.agentId, name: a.agentName, icon: a.agentIcon, hue: a.agentHue }} size="sm" />
           <strong>{a.agentName}</strong>
           {a.origin.kind === 'chat' ? <a href={`#/a/${a.agentId}`}>in chat</a> : <span>task: {a.origin.taskTitle}</span>}
           <span>{dateTime(a.decidedAt ?? a.createdAt)}</span>

@@ -85,6 +85,13 @@
       "when": 1798049875822,
       "tag": "0011_seen_at",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798102703617,
+      "tag": "0012_agent_look",
+      "breakpoints": true
     }
   ]
 }

@@ -16,7 +16,14 @@ export type UsageCell = { inputTokens: number; outputTokens: number; cost: numbe
 export type UsageRow =
   | ({ kind: 'chat' } & UsageCell)
   | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell);
-export type UsageAgent = { id: string; name: string; provider: string; model: string; total: UsageCell; rows: UsageRow[] };
+export type UsageAgent = {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  icon: string | null;
+  hue: number | null;
+  total: UsageCell; rows: UsageRow[] };
 export type UsageResponse = { range: UsageRange; since: string; total: UsageCell; agents: UsageAgent[] };
 
 /** The range from a query string: missing means `7d`; anything unknown is null (a 400). */
@@ -85,7 +92,7 @@ export async function usageReport(range: UsageRange, now: Date): Promise<UsageRe
       .from(taskRuns)
       .where(gte(taskRuns.startedAt, since))
       .groupBy(taskRuns.agentId, taskRuns.taskId),
-    db.select({ id: agents.id, name: agents.name, provider: agents.provider, model: agents.model }).from(agents),
+    db.select({ id: agents.id, name: agents.name, provider: agents.provider, model: agents.model, icon: agents.icon, hue: agents.hue }).from(agents),
   ]);
 
   const runTaskIds = runRows.map((r) => r.taskId);

@@ -586,6 +586,9 @@ export type ApprovalJson = {
   id: string;
   agentId: string;
   agentName: string;
+  /** The agent's tile look (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
+  agentIcon: string | null;
+  agentHue: number | null;
   toolName: string;
   input: unknown;
   summary: string;
@@ -602,7 +605,7 @@ export const RECENT_MS = 7 * 24 * 60 * 60_000;
 /** Pending approvals, or those decided in the last 7 days; newest first. */
 export async function listApprovals(which: 'pending' | 'recent', now = new Date()): Promise<ApprovalJson[]> {
   const rows = await db
-    .select({ a: approvals, agentName: agents.name, taskTitle: tasks.title })
+    .select({ a: approvals, agentName: agents.name, agentIcon: agents.icon, agentHue: agents.hue, taskTitle: tasks.title })
     .from(approvals)
     .innerJoin(agents, eq(approvals.agentId, agents.id))
     .leftJoin(tasks, eq(approvals.taskId, tasks.id))
@@ -613,14 +616,21 @@ export async function listApprovals(which: 'pending' | 'recent', now = new Date(
     )
     .orderBy(desc(approvals.createdAt))
     .limit(200);
-  return rows.map(({ a, agentName, taskTitle }) => approvalJson(a, agentName, taskTitle));
+  return rows.map(({ a, agentName, agentIcon, agentHue, taskTitle }) => approvalJson(a, agentName, taskTitle, { icon: agentIcon, hue: agentHue }));
 }
 
-export function approvalJson(a: Approval, agentName: string, taskTitle: string | null = null): ApprovalJson {
+export function approvalJson(
+  a: Approval,
+  agentName: string,
+  taskTitle: string | null = null,
+  look: { icon: string | null; hue: number | null } = { icon: null, hue: null },
+): ApprovalJson {
   return {
     id: a.id,
     agentId: a.agentId,
     agentName,
+    agentIcon: look.icon,
+    agentHue: look.hue,
     toolName: a.toolName,
     input: a.input,
     summary: a.summary,

@@ -1,4 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Search } from 'lucide-react';
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { agentIcon, searchAgentIcons } from './agentIcons';
 import {
   api,
   RISK_LEVELS,
@@ -13,6 +15,7 @@ import { Browser } from './Browser';
 import { Computer } from './Computer';
 import { Connectors } from './connectors/Connectors';
 import { ModelPicker } from './ModelPicker';
+import { Monogram, monogramHue } from './Monogram';
 import { noTasksText } from './tasks';
 
 const RISK_LABELS: Record<RiskLevel, string> = {
@@ -47,6 +50,8 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
       model: firstProvider?.models[0]?.id ?? '',
       level: 'default',
       webAccess: true,
+      icon: null,
+      hue: null,
       dailyBudgetUsd: 10,
     },
   );
@@ -142,6 +147,14 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
           <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required maxLength={100} />
         </label>
 
+        <AgentLook
+          id={agent?.id}
+          name={form.name}
+          icon={form.icon}
+          hue={form.hue}
+          onChange={(look) => setForm({ ...form, ...look })}
+        />
+
         <label className="field">
           <span>Instructions</span>
           <textarea
@@ -218,5 +231,127 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
       {agent && <Browser key={`browser-${agent.id}`} agent={agent} />}
       {agent && <Connectors agent={agent} connectors={connectors} error={connectorsError} />}
     </div>
+  );
+}
+
+/** The colour swatches: hues at the tile's own softness (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
+const SWATCHES: readonly (readonly [hue: number, name: string])[] = [
+  [8, 'Red'],
+  [28, 'Orange'],
+  [46, 'Amber'],
+  [95, 'Olive'],
+  [145, 'Green'],
+  [178, 'Teal'],
+  [205, 'Sky'],
+  [228, 'Blue'],
+  [262, 'Violet'],
+  [300, 'Plum'],
+  [335, 'Pink'],
+];
+
+const firstLetter = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
+
+/** The "Icon and colour" box. Changes only the form; Save stores them with the rest. */
+function AgentLook({
+  id,
+  name,
+  icon,
+  hue,
+  onChange,
+}: {
+  /** Undefined for an agent not created yet: no id, so no automatic colour to preview. */
+  id: string | undefined;
+  name: string;
+  icon: string | null;
+  hue: number | null;
+  onChange: (look: { icon: string | null; hue: number | null }) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const matches = searchAgentIcons(query);
+  const letter = firstLetter(name);
+  // A stored name the curated set no longer has draws the letter, so the letter is what's chosen.
+  const shownIcon = agentIcon(icon) ? icon : null;
+  const swatchName = SWATCHES.find(([h]) => h === hue)?.[1];
+  const colour = hue == null ? 'Automatic colour' : swatchName ? `${swatchName} background` : `Custom colour (hue ${hue})`;
+
+  return (
+    <fieldset className="agent-look">
+      <legend>Icon and colour</legend>
+      <div className="look-top">
+        <Monogram agent={{ id: id ?? '', name, icon, hue }} size="lg" neutral={!id} />
+        <div className="what">
+          <strong>{shownIcon ? `Icon: ${shownIcon.replace(/-/g, ' ')}` : `Letter: ${letter}`}</strong>
+          <small>{colour}</small>
+        </div>
+        {(icon !== null || hue !== null) && (
+          <button type="button" onClick={() => onChange({ icon: null, hue: null })}>
+            Use letter and automatic colour
+          </button>
+        )}
+      </div>
+
+      <div>
+        <p className="sub-label">Icon</p>
+        <div className="icon-search">
+          <Search strokeWidth={1.8} aria-hidden />
+          <input
+            type="search"
+            aria-label="Search icons"
+            placeholder="Search icons, e.g. mail, food, money"
+            autoComplete="off"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+          />
+        </div>
+        <div className="icon-grid" role="group" aria-label="Icons">
+          {!query.trim() && (
+            <button type="button" title="The first letter of the name" aria-label="Letter" aria-pressed={!shownIcon} onClick={() => onChange({ icon: null, hue })}>
+              <span className="letter">{letter}</span>
+            </button>
+          )}
+          {matches.map(([iconName, Icon]) => (
+            <button
+              type="button"
+              key={iconName}
+              title={iconName.replace(/-/g, ' ')}
+              aria-label={iconName}
+              aria-pressed={icon === iconName}
+              onClick={() => onChange({ icon: iconName, hue })}
+            >
+              <Icon strokeWidth={1.8} aria-hidden />
+            </button>
+          ))}
+          {matches.length === 0 && <p className="none">No icon matches “{query.trim()}”.</p>}
+        </div>
+      </div>
+
+      <div>
+        <p className="sub-label">Colour</p>
+        <div className="swatches" role="group" aria-label="Colour">
+          <button
+            type="button"
+            className="auto"
+            style={id ? ({ '--h': monogramHue(id) } as CSSProperties) : undefined}
+            aria-pressed={hue === null}
+            onClick={() => onChange({ icon, hue: null })}
+          >
+            <i className={id ? undefined : 'neutral'} />
+            Automatic
+          </button>
+          {SWATCHES.map(([h, swatch]) => (
+            <button
+              type="button"
+              key={h}
+              style={{ '--h': h } as CSSProperties}
+              title={swatch}
+              aria-label={swatch}
+              aria-pressed={hue === h}
+              onClick={() => onChange({ icon, hue: h })}
+            />
+          ))}
+        </div>
+      </div>
+    </fieldset>
   );
 }

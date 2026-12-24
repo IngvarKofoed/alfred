@@ -32,6 +32,7 @@ const { agents, compactions, messages, taskRuns, tasks } = await import('./db/sc
 const { parseRange, usageReport, usageSince } = await import('./usage.js');
 const { chatCostToday, taskCostToday } = await import('./cost.js');
 const { startOfLocalDay } = await import('./time.js');
+const { eq } = await import('drizzle-orm');
 type TaskStatus = 'active' | 'paused' | 'done' | 'failed' | 'cancelled';
 
 const now = new Date('2026-12-22T12:00:00Z');
@@ -284,5 +285,16 @@ describe('usageReport', () => {
     assert.equal(r.agents[0]!.rows[0]!.cost, 0.3);
     assert.equal(r.agents[0]!.total.cost, 0.300001);
     assert.equal(r.total.cost, 0.300001);
+  });
+
+  test("agents carry their icon and hue (null until set)", async () => {
+    // docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md
+    const a = await makeAgent('Look');
+    await answer(a.id, { inputTokens: 1, outputTokens: 1, cost: 0.01 });
+    let r = await usageReport('today', now);
+    assert.deepEqual([r.agents[0]!.icon, r.agents[0]!.hue], [null, null]);
+    await db.update(agents).set({ icon: 'mail', hue: 178 }).where(eq(agents.id, a.id));
+    r = await usageReport('today', now);
+    assert.deepEqual([r.agents[0]!.icon, r.agents[0]!.hue], ['mail', 178]);
   });
 });

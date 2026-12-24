@@ -8,6 +8,10 @@ export type Agent = {
   model: string;
   level: string;
   webAccess: boolean;
+  /** A Lucide name from agentIcons.ts; null draws the letter (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
+  icon: string | null;
+  /** The tile's hue, 0–359; null is hashed from the id. */
+  hue: number | null;
   /** Tools raised above their default level. */
   toolRisk: Record<string, RiskLevel>;
   /** Only in the agent list: approvals waiting for a decision. */
@@ -25,7 +29,7 @@ export type Agent = {
   updatedAt: string;
 };
 
-export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess'> & {
+export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess' | 'icon' | 'hue'> & {
   dailyBudgetUsd: number;
   toolRisk?: Record<string, RiskLevel>;
 };
@@ -159,6 +163,8 @@ export type Approval = Omit<ApprovalData, 'approvalId'> & {
   id: string;
   agentId: string;
   agentName: string;
+  agentIcon: string | null;
+  agentHue: number | null;
   origin: { kind: 'chat'; messageId: string } | { kind: 'task'; taskId: string; taskTitle: string; runId: string };
   createdAt: string;
   decidedAt: string | null;
@@ -322,7 +328,7 @@ export type UsageResponse = {
   /** ISO, the local midnight the range starts at. */
   since: string;
   total: UsageCell;
-  agents: { id: string; name: string; provider: string; model: string; total: UsageCell; rows: UsageRow[] }[];
+  agents: { id: string; name: string; provider: string; model: string; icon: string | null; hue: number | null; total: UsageCell; rows: UsageRow[] }[];
 };
 
 export type MemoryFile = { path: string; content: string; updatedAt: string };

@@ -87,6 +87,9 @@ const agentInput = z.object({
   dailyBudgetUsd: z.coerce.number().min(0).max(1000).default(10),
   /** Tools raised above their default level; stricter only (docs/specs/2026-12-22-tool-risk-and-approvals.md). */
   toolRisk: z.record(z.string(), z.string()).default({}),
+  /** The tile's look; null is the letter and the hashed colour (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
+  icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable().default(null),
+  hue: z.number().int().min(0).max(359).nullable().default(null),
 });
 
 /** Like agentInput, but without defaults: a field left out of a PATCH must stay unchanged. */
@@ -97,6 +100,8 @@ const agentPatch = agentInput
     webAccess: z.boolean(),
     dailyBudgetUsd: z.coerce.number().min(0).max(1000),
     toolRisk: z.record(z.string(), z.string()),
+    icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable(),
+    hue: z.number().int().min(0).max(359).nullable(),
   })
   .partial();
 
@@ -653,9 +658,11 @@ app.post<{ Params: { id: string } }>('/api/approvals/:id', async (req, reply) =>
   const { approved, reason } = decisionInput.parse(req.body);
   const r = await decide(req.params.id, approved, approved ? null : reason);
   if (!r.ok) return reply.code(r.code).send({ error: r.error });
-  const [agent] = await db.select({ name: agents.name }).from(agents).where(eq(agents.id, r.approval.agentId));
+  const [agent] = await db.select({ name: agents.name, icon: agents.icon, hue: agents.hue }).from(agents).where(eq(agents.id, r.approval.agentId));
   const [task] = r.approval.taskId ? await db.select({ title: tasks.title }).from(tasks).where(eq(tasks.id, r.approval.taskId)) : [];
-  return reply.code(202).send({ approval: approvalJson(r.approval, agent?.name ?? '', task?.title ?? null) });
+  return reply
+    .code(202)
+    .send({ approval: approvalJson(r.approval, agent?.name ?? '', task?.title ?? null, { icon: agent?.icon ?? null, hue: agent?.hue ?? null }) });
 });
 
 // ---------------------------------------------------------------------------

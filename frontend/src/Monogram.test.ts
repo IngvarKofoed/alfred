@@ -22,3 +22,30 @@ test('spreads across ids', () => {
   const buckets = new Set([...hues].map((h) => Math.floor(h / 60)));
   assert.ok(buckets.size >= 5, `only ${buckets.size} of 6 sixty-degree buckets used`);
 });
+
+// The tile (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). A .ts file, so no JSX.
+const { createElement } = await import('react');
+const { renderToStaticMarkup } = await import('react-dom/server');
+const { Monogram } = await import('./Monogram');
+const tile = (agent: { id: string; name: string; icon?: string | null; hue?: number | null }) => renderToStaticMarkup(createElement(Monogram, { agent }));
+const ID = '3f1c2a9e-1b2c-4d5e-8f90-123456789abc';
+
+test('with no icon or hue: the upper-cased first letter on the hashed hue, as before', () => {
+  const html = tile({ id: ID, name: 'ada', icon: null, hue: null });
+  assert.equal(html, `<span class="mono" style="--h:${monogramHue(ID)}" aria-hidden="true">A</span>`);
+  assert.equal(tile({ id: ID, name: 'ada' }), html);
+});
+
+test('with an icon and a hue: an svg and no letter, on the chosen hue', () => {
+  const html = tile({ id: ID, name: 'ada', icon: 'mail', hue: 178 });
+  assert.match(html, /<svg[^>]*>/);
+  assert.match(html, /--h:178/);
+  assert.doesNotMatch(html, />A</);
+});
+
+test('an unknown icon draws the letter; hue 0 is red, not automatic', () => {
+  const html = tile({ id: ID, name: 'ada', icon: 'no-such-icon', hue: 0 });
+  assert.doesNotMatch(html, /<svg/);
+  assert.match(html, />A<\/span>$/);
+  assert.match(html, /--h:0"/);
+});

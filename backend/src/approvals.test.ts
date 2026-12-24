@@ -362,6 +362,25 @@ describe('chat approvals', () => {
   });
 });
 
+describe('approval look', () => {
+  // docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md
+  test("listApprovals carries the agent's icon and hue; approvalJson defaults them to null", async () => {
+    const agent = await makeAgent();
+    queue = [calling(callTool('create_task', taskInput('Look')))];
+    const id = await send(agent, 'Make me a task');
+    const [a] = await approvalsOf(id);
+    const listed = async () => (await ap.listApprovals('pending')).find((x) => x.id === a!.id)!;
+    assert.deepEqual([(await listed()).agentIcon, (await listed()).agentHue], [null, null]);
+    await db.update(agents).set({ icon: 'mail', hue: 178 }).where(eq(agents.id, agent.id));
+    const after = await listed();
+    assert.deepEqual([after.agentIcon, after.agentHue], ['mail', 178]);
+    const plain = ap.approvalJson(a!, 'Ada');
+    assert.deepEqual([plain.agentIcon, plain.agentHue], [null, null]);
+    assert.deepEqual(ap.approvalJson(a!, 'Ada', null, { icon: 'star', hue: 0 }).agentHue, 0);
+    await ap.cancelChatPaused(agent.id);
+  });
+});
+
 describe('startup', () => {
   test('pending approvals survive; approving afterwards still continues', async () => {
     const agent = await makeAgent();
