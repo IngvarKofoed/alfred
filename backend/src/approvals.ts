@@ -557,6 +557,12 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
   return { running, prompt };
 }
 
+/** A screened output with Alfred's own notes (notes.ts) put back, as the tool returned it. */
+function withStoredNotes(output: unknown, notes: unknown): unknown {
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  return isObject(output) && isObject(notes) ? { ...output, ...notes } : output;
+}
+
 /** The tool-result's output as the SDK stores it in a model message. */
 const jsonOutput = (value: unknown) => ({ type: 'json' as const, value: (value ?? null) as never });
 
@@ -578,7 +584,7 @@ export async function applyScreeningDecisions(
   const outputs = new Map<string, unknown>();
   const withheld: string[] = [];
   for (const { a, s } of rows) {
-    if (a.status === 'approved' || a.status === 'done') outputs.set(a.toolCallId, s.output);
+    if (a.status === 'approved' || a.status === 'done') outputs.set(a.toolCallId, withStoredNotes(s.output, s.notes));
     else {
       withheld.push(a.toolCallId);
       outputs.set(a.toolCallId, { withheld: WITHHELD_TEXT, ...(a.reason ? { reason: a.reason } : {}) });

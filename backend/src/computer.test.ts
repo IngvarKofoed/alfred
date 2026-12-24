@@ -229,7 +229,10 @@ before(async () => {
       });
       return res.end(r);
     }
-    if (url === '/files/read') return send(200, execd.read(body));
+    if (url === '/files/read') {
+      const r = execd.read(body) as { failStatus?: number; error?: string };
+      return r.failStatus ? send(r.failStatus, { error: r.error }) : send(200, r);
+    }
     if (url === '/files/write') return send(200, { ok: true, bytes: String(body.content).length });
     if (url === '/files/changed') return send(200, { files: execd.changed });
     if (url === '/files/delete') return send(200, { deleted: body.paths });
@@ -909,6 +912,7 @@ const files = await import('./computer/files.js');
 const { shownFiles } = await import('./db/schema.js');
 const { fileRoutes } = await import('./computer/routes.js');
 const { workspaceTools } = await import('./computer/tools.js');
+const notesModule = await import('./notes.js');
 const Fastify = (await import('fastify')).default;
 
 describe('image checks', () => {
@@ -1248,5 +1252,74 @@ describe('file routes', () => {
     const r = await app.inject({ method: 'GET', url: `/api/agents/${agent.id}/computer/file?path=a.png` });
     assert.equal(r.statusCode, 502);
     assert.match(r.json().error, /can't be reached/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Alfred's own notes are not screened (docs/specs/2026-12-24-don-t-screen-alfred-s-own-notes.md)
+
+describe('notes in workspace results', () => {
+  const { splitNotes } = notesModule;
+  const flagsOf = () => ({ untrusted: { seen: false }, priv: { seen: false } });
+  const run = async (agentId: string, name: string, input: Record<string, unknown>) => {
+    const t = workspaceTools(agentId, flagsOf())[name] as unknown as { execute: (i: unknown, o: unknown) => Promise<unknown> };
+    return t.execute(input, { toolCallId: 't', messages: [] });
+  };
+
+  test('the path error and a cancelled command are Alfred-only', async () => {
+    const agent = await withComputer();
+    for (const [name, input] of [['workspace_list', { path: '../x' }], ['workspace_read', { path: '../x' }], ['workspace_exec', { command: 'ls', cwd: '../x' }]] as const) {
+      const r = splitNotes(await run(agent.id, name, input));
+      assert.deepEqual(r.outside, {});
+      assert.match(String(r.notes!.error), /outside \/workspace/);
+    }
+    execd.exec = async () => ({ exitCode: null, stdout: '', stderr: '', truncated: false, durationMs: 1, timedOut: false, cancelled: true });
+    const c = splitNotes(await run(agent.id, 'workspace_exec', { command: 'ls' }));
+    assert.deepEqual(c.outside, {});
+    assert.deepEqual(c.notes, { error: 'The command was cancelled.' });
+  });
+
+  test('exec: output stays outside, the timeout and cut notes are notes; no note key without one', async () => {
+    const agent = await withComputer();
+    execd.exec = async () => ({ exitCode: 1, stdout: 'o', stderr: 'e', truncated: true, durationMs: 9, timedOut: true, cancelled: false });
+    const r = splitNotes(await run(agent.id, 'workspace_exec', { command: 'x', timeout: 5 }));
+    assert.deepEqual(r.outside, { exitCode: 1, stdout: 'o', stderr: 'e', durationMs: 9, timedOut: true });
+    assert.match(String(r.notes!.note), /timed out after 5 s.*Output was cut/);
+    execd.exec = async () => ({ exitCode: 0, stdout: 'o', stderr: '', truncated: false, durationMs: 9, timedOut: false, cancelled: false });
+    const plain = await run(agent.id, 'workspace_exec', { command: 'x' });
+    assert.deepEqual(plain, { exitCode: 0, stdout: 'o', stderr: '', durationMs: 9 });
+    assert.equal(splitNotes(plain).notes, null);
+  });
+
+  test('read: binary and "Showing characters" are notes; path and content stay outside', async () => {
+    const agent = await withComputer();
+    execd.read = () => ({ content: '', totalChars: 100, truncated: false, binary: true });
+    const b = splitNotes(await run(agent.id, 'workspace_read', { path: 'a.png' }));
+    assert.deepEqual(b.outside, { path: 'a.png', binary: true, totalChars: 100 });
+    assert.match(String(b.notes!.note), /binary file/);
+    execd.read = () => ({ content: 'abc', totalChars: 10, truncated: true, binary: false });
+    const t = splitNotes(await run(agent.id, 'workspace_read', { path: 'a.txt', offset: 2 }));
+    assert.deepEqual(t.outside, { path: 'a.txt', content: 'abc', totalChars: 10 });
+    assert.match(String(t.notes!.note), /Showing characters 2–5 of 10/);
+    execd.read = () => ({ content: 'abc', totalChars: 3, truncated: false, binary: false });
+    const whole = await run(agent.id, 'workspace_read', { path: 'a.txt' });
+    assert.deepEqual(whole, { path: 'a.txt', content: 'abc', totalChars: 3 });
+    assert.equal(splitNotes(whole).notes, null);
+  });
+
+  test('errorText errors and "has a problem" are unmarked; "turned off" is Alfred-only', async () => {
+    const agent = await withComputer();
+    execd.read = () => ({ failStatus: 400, error: 'not found: a.txt' });
+    const e = splitNotes(await run(agent.id, 'workspace_read', { path: 'a.txt' }));
+    assert.equal(e.notes, null);
+    assert.ok(String((e.outside as { error: string }).error).length > 0);
+    await db.update(agentComputers).set({ status: 'error', error: 'boom' }).where(eq(agentComputers.agentId, agent.id));
+    const p = splitNotes(await run(agent.id, 'workspace_list', {}));
+    assert.equal(p.notes, null);
+    assert.match(String((p.outside as { error: string }).error), /has a problem: boom/);
+    await db.update(agentComputers).set({ status: 'running', enabled: false }).where(eq(agentComputers.agentId, agent.id));
+    const off = splitNotes(await run(agent.id, 'workspace_list', {}));
+    assert.deepEqual(off.outside, {});
+    assert.match(String(off.notes!.error), /turned off/);
   });
 });

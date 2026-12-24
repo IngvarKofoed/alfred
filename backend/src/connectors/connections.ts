@@ -8,6 +8,7 @@ import { tool, type ToolSet } from 'ai';
 import { and, eq, ne } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { agents, type Connection, connections, type ConnectionStatus } from '../db/schema.js';
+import { alfredOnly } from '../notes.js';
 import { sendPush } from '../notify.js';
 import type { ConnectorFlags } from '../runner.js';
 import { decrypt, encrypt } from '../secrets.js';
@@ -329,9 +330,9 @@ export function connectorTools(agentId: string, pinned: Pinned[], flags: Content
         ...(def as object),
         execute: async (input: unknown, options: Parameters<Exec>[1]) => {
           const l = await live(agentId, connector, p.account, options.abortSignal);
-          if ('error' in l) return { error: l.error };
+          if ('error' in l) return alfredOnly({ error: l.error });
           const exec = (connector.tools(l.ctx)[name] as { execute?: Exec } | undefined)?.execute;
-          if (!exec) return { error: `Unknown tool ${name}.` };
+          if (!exec) return alfredOnly({ error: `Unknown tool ${name}.` });
           let result: unknown;
           try {
             result = await exec(input, options);

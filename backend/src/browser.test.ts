@@ -54,6 +54,9 @@ const lease = await import('./browser/lease.js');
 const btools = await import('./browser/tools.js');
 const names = await import('./browser/names.js');
 const { browserRoutes, VNC_CLOSE } = await import('./browser/routes.js');
+const sc = await import('./screener.js');
+const { splitNotes } = await import('./notes.js');
+const { screenings } = await import('./db/schema.js');
 const { and, asc, eq } = await import('drizzle-orm');
 type Agent = import('./db/schema.js').Agent;
 type DockerApi = import('./computer/docker.js').DockerApi;
@@ -840,7 +843,7 @@ describe('tools', () => {
     queue = [calling(callTool('browser_click', { ref: 'e4' })), calling(callTool('browser_snapshot', {})), say('ok')];
     await send(agent, 'go on');
     assert.deepEqual(actions, []);
-    assert.match(promptText(calls[1]), /The user had control for less than a minute; the page may have changed\. Here is the page now; act on this/);
+    assert.match(promptText(calls[1]), /The user had control for less than a minute; the page may have changed\. This is the page as it is now; continue from it\. Your browser_click call was not carried out\./);
     assert.match(promptText(calls[1]), /example\.org/);
     assert.doesNotMatch(promptText(calls[2]).split('call-').at(-1)!, /The user had control/);
   });
@@ -851,6 +854,104 @@ describe('tools', () => {
     queue = [calling(callTool('browser_snapshot', {})), say('broken')];
     await send(agent, 'go');
     assert.match(promptText(calls[1]), /The browser has a problem: boom/);
+  });
+});
+
+describe("Alfred's own notes are not screened (docs/specs/2026-12-24-don-t-screen-alfred-s-own-notes.md)", () => {
+  let screened: string[] = [];
+  beforeEach(() => {
+    screened = [];
+    sc.screenerOverride.fn = () =>
+      new MockLanguageModelV4({
+        doGenerate: async (opts: { prompt: unknown }) => {
+          screened.push(JSON.stringify(opts.prompt));
+          return {
+            content: [{ type: 'text' as const, text: JSON.stringify({ verdict: 'pass', reason: 'Ordinary page.', quote: '' }) }],
+            finishReason: { unified: 'stop' as const, raw: 'stop' },
+            usage: { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 5, text: 5, reasoning: undefined } },
+            warnings: [],
+          };
+        },
+      }) as never;
+  });
+  after(() => {
+    sc.screenerOverride.fn = undefined;
+  });
+
+  type Exec = { execute: (i: unknown, o: unknown) => Promise<unknown> };
+  const flags = () => ({ untrusted: { seen: false }, priv: { seen: false } });
+  /** The agent's browser tools, raw and wrapped by screenTools, with its screenings rows. */
+  const toolsOf = (agent: Agent) => {
+    const raw = btools.browserTools(agent, flags(), { source: 'chat' });
+    const ctx = sc.newScreenContext({ provider: 'anthropic', model: 'priced' }, { agentId: agent.id, kind: 'chat' });
+    const wrapped = sc.screenTools(raw, ctx)!;
+    let n = 0;
+    const call = (set: typeof raw, name: string, input: object = {}) => (set[name] as unknown as Exec).execute(input, { toolCallId: `nt-${++n}`, messages: [] });
+    const rows = () => db.select().from(screenings).where(eq(screenings.agentId, agent.id));
+    return { raw: (name: string, input?: object) => call(raw, name, input), screened: (name: string, input?: object) => call(wrapped, name, input), rows, ctx };
+  };
+
+  test('after a takeover, the reworded note is a note: the screener reads the page, not the note, and the agent gets both', async () => {
+    const agent = await withBrowser();
+    examplePage(page());
+    await lease.leases.current.take(agent.id);
+    lease.leases.current.giveBack(agent.id);
+    const t = toolsOf(agent);
+    const out = (await t.screened('browser_snapshot')) as Record<string, unknown>;
+    assert.match(String(out.note), /^The user had control for less than a minute; the page may have changed\. This is the page as it is now; continue from it\./);
+    assert.equal(out.url, 'https://example.com/');
+    assert.equal(screened.length, 1);
+    assert.match(screened[0]!, /Example Domain/);
+    assert.match(screened[0]!, /example\.com/);
+    assert.doesNotMatch(screened[0]!, /The user had control/);
+    const [row] = await t.rows();
+    assert.deepEqual(Object.keys(row!.output as object), ['url', 'title', 'snapshot']);
+    assert.match(String((row!.notes as { note: string }).note), /The user had control/);
+  });
+
+  test('while the user holds the lease, the error costs no screener call and adds no row', async () => {
+    const agent = await withBrowser();
+    await lease.leases.current.take(agent.id);
+    const t = toolsOf(agent);
+    assert.deepEqual(await t.screened('browser_snapshot'), { error: lease.USER_HAS_CONTROL });
+    assert.equal(screened.length, 0);
+    assert.equal((await t.rows()).length, 0);
+    assert.equal(t.ctx.verdicts.size, 0);
+  });
+
+  test("a navigation that didn't finish loading: loadError is outside, the note is Alfred's", async () => {
+    const agent = await withBrowser();
+    examplePage(page());
+    page().gotoError = new Error('Timeout 30000ms exceeded navigating to slow.example');
+    const t = toolsOf(agent);
+    const out = (await t.raw('browser_navigate', { url: 'https://slow.example/' })) as Record<string, unknown>;
+    assert.equal(out.loadError, 'Timeout 30000ms exceeded navigating to slow.example');
+    assert.equal(out.note, btools.LOAD_UNFINISHED);
+    assert.deepEqual(splitNotes(out).notes, { note: btools.LOAD_UNFINISHED });
+    await t.screened('browser_navigate', { url: 'https://slow.example/' });
+    assert.match(screened[0]!, /slow\.example/);
+    assert.doesNotMatch(screened[0]!, /as far as it loaded/);
+  });
+
+  test("a cut snapshot's note is a note; click's element is outside; Alfred-only errors are marked", async () => {
+    const agent = await withBrowser();
+    examplePage(page());
+    page().snapshot = '- paragraph "x"\n'.repeat(btools.SNAPSHOT_MAX_CHARS / 10);
+    const t = toolsOf(agent);
+    const snap = splitNotes(await t.raw('browser_snapshot'));
+    assert.match(String(snap.notes?.note), /^The snapshot was cut at 40,000 of/);
+    assert.ok(!('note' in (snap.outside as object)));
+    examplePage(page());
+    const click = splitNotes(await t.raw('browser_click', { ref: 'e1' }));
+    assert.equal((click.outside as { element: string }).element, 'Example Domain');
+    assert.deepEqual(click.notes, {});
+    for (const [name, input] of [['browser_click', { ref: 'e99' }], ['browser_click', { ref: 'not a ref!' }], ['browser_navigate', { url: 'file:///etc/passwd' }], ['browser_tabs', { action: 'select' }], ['browser_tabs', { action: 'close' }]] as const) {
+      assert.deepEqual(splitNotes(await t.raw(name, input)).outside, {}, `${name} ${JSON.stringify(input)}`);
+    }
+    await db.update(agentBrowsers).set({ enabled: false }).where(eq(agentBrowsers.agentId, agent.id));
+    assert.deepEqual(splitNotes(await t.raw('browser_snapshot')).outside, {});
+    await db.update(agentBrowsers).set({ enabled: true, status: 'error', error: 'boom' }).where(eq(agentBrowsers.agentId, agent.id));
+    assert.equal(splitNotes(await t.raw('browser_snapshot')).notes, null, 'an error with outside text stays screened');
   });
 });
 

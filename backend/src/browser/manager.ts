@@ -23,6 +23,7 @@ import {
   browserNetworkSpec,
   profileVolumeName,
 } from './docker.js';
+import { alfredOnly } from '../notes.js';
 import { type LeaseState, leases } from './lease.js';
 import { BrowserSession, type Connect, type PwBrowser } from './session.js';
 
@@ -333,8 +334,9 @@ export function createBrowserManager(opts: BrowserManagerOptions = {}) {
     /** The Playwright session for a tool call, or why there is none. */
     async session(agentId: string): Promise<{ session: BrowserSession } | { error: string }> {
       const r = await row(agentId);
-      if (!r?.enabled) return { error: 'The browser is turned off. The user can turn it on in the agent\'s settings.' };
-      if (busy.has(agentId) || r.status === 'creating') return { error: 'The browser is starting; try again in a moment.' };
+      // Alfred's own text (notes.ts): not screened. The two below embed outside errors and stay screened.
+      if (!r?.enabled) return alfredOnly({ error: 'The browser is turned off. The user can turn it on in the agent\'s settings.' });
+      if (busy.has(agentId) || r.status === 'creating') return alfredOnly({ error: 'The browser is starting; try again in a moment.' });
       if (r.status === 'error') return { error: `The browser has a problem: ${r.error ?? 'unknown'}. The user can restart it in settings.` };
       try {
         const s = await sessionOf(r);

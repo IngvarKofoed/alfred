@@ -11,6 +11,7 @@ import ICAL from 'ical.js';
 import { tool, type ToolSet } from 'ai';
 import { createAccount, type DAVAccount, type DAVCalendar, fetchCalendarObjects, fetchCalendars } from 'tsdav';
 import { z } from 'zod';
+import { alfredOnly } from '../notes.js';
 import { isoInZone, localDateOf, parseTimestamp, timeZone, zonedTime } from '../time.js';
 import { type CallDescription, type ConnectionContext, type Connector, ConnectorError, type Resource } from './types.js';
 
@@ -652,12 +653,12 @@ function tools(ctx: Ctx): ToolSet {
       execute: async (input) => {
         const from = parseBound(input.from, false);
         const to = parseBound(input.to, true);
-        if (!from || !to) return { error: `from and to must be ISO timestamps or dates (YYYY-MM-DD), local in ${timeZone}.` };
-        if (to <= from) return { error: 'to must be after from.' };
-        if (to.getTime() - from.getTime() > MAX_RANGE_DAYS * 86_400_000) return { error: `The range is at most ${MAX_RANGE_DAYS} days.` };
+        if (!from || !to) return alfredOnly({ error: `from and to must be ISO timestamps or dates (YYYY-MM-DD), local in ${timeZone}.` });
+        if (to <= from) return alfredOnly({ error: 'to must be after from.' });
+        if (to.getTime() - from.getTime() > MAX_RANGE_DAYS * 86_400_000) return alfredOnly({ error: `The range is at most ${MAX_RANGE_DAYS} days.` });
         let ids = ctx.config.calendars.filter((c) => c.read).map((c) => c.id);
         if (input.calendar) {
-          if (!readable(ctx, input.calendar)) return { error: "That calendar isn't one you may read. Use an id from icloud_calendar_list." };
+          if (!readable(ctx, input.calendar)) return alfredOnly({ error: "That calendar isn't one you may read. Use an id from icloud_calendar_list." });
           ids = [input.calendar];
         }
         const list = await calendarsWith(ctx, ids);

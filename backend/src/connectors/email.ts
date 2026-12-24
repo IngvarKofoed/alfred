@@ -25,6 +25,7 @@ import nodemailer from 'nodemailer';
 import addressparser from 'nodemailer/lib/addressparser';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { z } from 'zod';
+import { alfredOnly } from '../notes.js';
 import { isoInZone, localDateOf, parseTimestamp, timeZone } from '../time.js';
 import { type CallDescription, type ConnectionContext, type Connector, ConnectorError, type Resource } from './types.js';
 
@@ -918,19 +919,19 @@ function tools(ctx: Ctx): ToolSet {
         let folders = ctx.config.folders.filter((f) => f.read).map((f) => f.id);
         if (input.folder !== undefined) {
           const folder = readableFolder(ctx, input.folder);
-          if (!folder) return { error: `The folder "${input.folder}" isn't one you may read. Use email_folders.` };
+          if (!folder) return alfredOnly({ error: `The folder "${input.folder}" isn't one you may read. Use email_folders.` });
           folders = [folder];
         }
         const query: Record<string, unknown> = {};
         for (const k of ['from', 'to', 'subject', 'text'] as const) if (input[k]?.trim()) query[k] = input[k]!.trim();
         if (input.since) {
           const d = imapDate(input.since);
-          if (!d) return { error: 'since must be a date, YYYY-MM-DD.' };
+          if (!d) return alfredOnly({ error: 'since must be a date, YYYY-MM-DD.' });
           query.since = d;
         }
         if (input.before) {
           const d = imapDate(input.before);
-          if (!d) return { error: 'before must be a date, YYYY-MM-DD.' };
+          if (!d) return alfredOnly({ error: 'before must be a date, YYYY-MM-DD.' });
           query.before = d;
         }
         if (input.unread !== undefined) query.seen = !input.unread;
@@ -963,15 +964,15 @@ function tools(ctx: Ctx): ToolSet {
       inputSchema: z.object({ id: z.string().describe('A message id from email_search') }),
       execute: async ({ id }) => {
         const ref = parseRef(id);
-        if (!ref) return { error: 'Invalid message id. Use an id from email_search.' };
-        if (!readable(ctx, ref.folder)) return { error: `The folder "${ref.folder}" isn't one you may read.` };
+        if (!ref) return alfredOnly({ error: 'Invalid message id. Use an id from email_search.' });
+        if (!readable(ctx, ref.folder)) return alfredOnly({ error: `The folder "${ref.folder}" isn't one you may read.` });
         return imap(ctx, async (c) => {
           await open(c, ref.folder, ref.uidValidity, false);
           const head = await c.fetchOne(String(ref.uid), { uid: true, flags: true, size: true }, { uid: true });
-          if (!head) return { error: GONE };
-          if ((head.size ?? 0) > MAX_READ_BYTES) return { error: 'The message is too large to read here.' };
+          if (!head) return alfredOnly({ error: GONE });
+          if ((head.size ?? 0) > MAX_READ_BYTES) return alfredOnly({ error: 'The message is too large to read here.' });
           const msg = await c.fetchOne(String(ref.uid), { uid: true, source: true }, { uid: true });
-          if (!msg || !msg.source) return { error: GONE };
+          if (!msg || !msg.source) return alfredOnly({ error: GONE });
           const p = await simpleParser(msg.source, { skipImageLinks: true });
           let text = (p.text ?? '').trim();
           const cut = text.length > MAX_TEXT;

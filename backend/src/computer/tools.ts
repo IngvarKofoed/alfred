@@ -13,6 +13,7 @@ import { z } from 'zod';
 import type { Describer } from '../connectors/connections.js';
 import { db } from '../db/client.js';
 import { shownFiles } from '../db/schema.js';
+import { alfredOnly, withNotes } from '../notes.js';
 import { canMixTools } from '../tools.js';
 import type { ExecResult, RawFile } from './execd.js';
 import { checkImage, extensionOf, IMAGE_TYPES, SHOW_MAX_BYTES, SHOW_MAX_SVG_BYTES } from './files.js';
@@ -22,7 +23,10 @@ import { execCard, workspacePath } from './workspace.js';
 export type WorkspaceFlags = { untrusted: { seen: boolean }; priv: { seen: boolean } };
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const OUTSIDE = (p: string) => ({ error: `${p} is outside /workspace. Paths are relative to /workspace, or absolute under it.` });
+const OUTSIDE = (p: string) => alfredOnly({ error: `${p} is outside /workspace. Paths are relative to /workspace, or absolute under it.` });
+
+/** A `client()` error: the fixed "turned off" and "starting" texts are Alfred's; "has a problem: <Docker error>" isn't. */
+const clientError = (c: { error: string }) => (c.error.startsWith('The computer has a problem') ? c : alfredOnly(c));
 
 export const DEFAULT_TIMEOUT_S = 60;
 export const MAX_TIMEOUT_S = 600;
@@ -42,14 +46,14 @@ export function execOutput(r: ExecResult, timeoutS: number): Record<string, unkn
   const notes: string[] = [];
   if (r.timedOut) notes.push(`The command timed out after ${timeoutS} s and was killed.`);
   if (r.truncated) notes.push('Output was cut: stdout and stderr each keep their last 20,000 characters.');
-  return {
+  const outside = {
     exitCode: r.exitCode,
     stdout: r.stdout,
     stderr: r.stderr,
     durationMs: r.durationMs,
     ...(r.timedOut ? { timedOut: true } : {}),
-    ...(notes.length ? { note: notes.join(' ') } : {}),
   };
+  return notes.length ? withNotes(outside, { note: notes.join(' ') }) : outside;
 }
 
 /** The whole file, or undefined when it's bigger than max (the stream is then cut). */
@@ -129,7 +133,7 @@ export function workspaceTools(agentId: string, flags: WorkspaceFlags, opts: { s
         if (!workspacePath(path)) return OUTSIDE(path!);
         await checkLock(agentId, flags);
         const c = await client();
-        if ('error' in c) return c;
+        if ('error' in c) return clientError(c);
         try {
           const r = await c.client.list(path, abortSignal);
           return { path: workspacePath(path), entries: r.entries };
@@ -152,18 +156,16 @@ export function workspaceTools(agentId: string, flags: WorkspaceFlags, opts: { s
         if (!workspacePath(path)) return OUTSIDE(path);
         await checkLock(agentId, flags);
         const c = await client();
-        if ('error' in c) return c;
+        if ('error' in c) return clientError(c);
         try {
           const r = await c.client.read({ path, ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) }, abortSignal);
           flags.untrusted.seen = true;
-          if (r.binary) return { path, binary: true, totalChars: r.totalChars, note: 'This is a binary file; its content isn\'t shown.' };
+          if (r.binary) return withNotes({ path, binary: true, totalChars: r.totalChars }, { note: 'This is a binary file; its content isn\'t shown.' });
           const from = offset ?? 0;
-          return {
-            path,
-            content: r.content,
-            totalChars: r.totalChars,
-            ...(r.truncated ? { note: `Showing characters ${from}–${from + r.content.length} of ${r.totalChars}. Read on with offset ${from + r.content.length}.` } : {}),
-          };
+          const outside = { path, content: r.content, totalChars: r.totalChars };
+          return r.truncated
+            ? withNotes(outside, { note: `Showing characters ${from}–${from + r.content.length} of ${r.totalChars}. Read on with offset ${from + r.content.length}.` })
+            : outside;
         } catch (err) {
           if (abortSignal?.aborted) throw err;
           return { error: errorText(err) };
@@ -204,7 +206,7 @@ export function workspaceTools(agentId: string, flags: WorkspaceFlags, opts: { s
         await checkLock(agentId, flags);
         await taint(agentId, flags);
         const c = await client();
-        if ('error' in c) return c;
+        if ('error' in c) return clientError(c);
         if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
         const id = randomUUID();
         const timeoutS = timeout ?? DEFAULT_TIMEOUT_S;
@@ -215,7 +217,7 @@ export function workspaceTools(agentId: string, flags: WorkspaceFlags, opts: { s
           const r = await c.client.exec({ command, ...(cwd !== undefined ? { cwd } : {}), timeoutMs: timeoutS * 1000, id }, abortSignal);
           if (r.cancelled) {
             if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
-            return { error: 'The command was cancelled.' };
+            return alfredOnly({ error: 'The command was cancelled.' });
           }
           flags.untrusted.seen = true;
           return execOutput(r, timeoutS);

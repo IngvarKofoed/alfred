@@ -28,6 +28,7 @@ import { db } from './db/client.js';
 import { type Agent, agents, type CheckVerdict, type ChunkVerdict, type Screening, screenings, type ScreeningVerdict } from './db/schema.js';
 import { availableProviders, isProvider, levelsFor, ModelSelectionError, priceFor, type ProviderId, resolveModel } from './llm.js';
 import { browsers } from './browser/manager.js';
+import { splitNotes } from './notes.js';
 import { PROVIDER_TOOLS, summarize, TOOL_RISK } from './risk.js';
 
 /** Characters per chunk: about 10k tokens, which fits every configured model. */
@@ -634,7 +635,8 @@ function secondColumns(s: SecondResult) {
 /** Writes one screenings row; returns it. Top-level fields are the final result; `provider`/`model` the first screener's. */
 export async function recordScreening(
   where: ScreenWhere,
-  call: { toolCallId: string; toolName: string; source: string; output: unknown },
+  /** `output`: exactly what the screener read; `notes`: Alfred's own notes from the result (notes.ts), not screened. */
+  call: { toolCallId: string; toolName: string; source: string; output: unknown; notes?: Record<string, unknown> | null },
   settings: ScreenerSettings,
   r: ScreenResult,
   /** `out`: an outgoing check, whose `output` is the checked value. */
@@ -659,6 +661,7 @@ export async function recordScreening(
       flaggedChunk: r.flaggedChunk,
       chunkVerdicts: r.chunkVerdicts,
       output: storable(call.output) as never,
+      notes: (call.notes && Object.keys(call.notes).length ? storable(call.notes) : null) as never,
       provider: settings.provider,
       model: settings.model,
       inputTokens: r.inputTokens,
@@ -772,6 +775,8 @@ export function isScreenedTool(name: string): boolean {
   return isUntrustedWorkspaceTool(name) || isUntrustedBrowserTool(name);
 }
 
+const isEmptyObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === 0;
+
 type Exec = (input: unknown, options: { toolCallId: string; abortSignal?: AbortSignal }) => unknown;
 
 /**
@@ -804,11 +809,14 @@ export function screenTools(tools: ToolSet | undefined, ctx: ScreenContext): Too
           if (options.abortSignal?.aborted) throw err;
           output = { error: errorText(err) };
         }
-        const r = await screenText({ ...ctx.settings, output, signal: options.abortSignal });
+        // Alfred's own notes (notes.ts) aren't screened; a result made only of them isn't screened at all.
+        const { outside, notes } = splitNotes(output);
+        if (isEmptyObject(outside)) return output;
+        const r = await screenText({ ...ctx.settings, output: outside, signal: options.abortSignal });
         const source = summarize(name, input);
         let row: Screening;
         try {
-          row = await recordScreening(ctx.where, { toolCallId: options.toolCallId, toolName: name, source, output }, ctx.settings, r);
+          row = await recordScreening(ctx.where, { toolCallId: options.toolCallId, toolName: name, source, output: outside, notes }, ctx.settings, r);
         } catch (err) {
           // Without its row a flag couldn't be decided: fail closed, and the agent never gets the text.
           if (options.abortSignal?.aborted) throw err;
@@ -831,7 +839,7 @@ export function screenTools(tools: ToolSet | undefined, ctx: ScreenContext): Too
 export async function clearOldPasses(now = new Date()): Promise<number> {
   const rows = await db
     .update(screenings)
-    .set({ output: null })
+    .set({ output: null, notes: null })
     .where(and(eq(screenings.verdict, 'pass'), isNotNull(screenings.output), lt(screenings.createdAt, new Date(now.getTime() - PASS_RETENTION_MS))))
     .returning({ id: screenings.id });
   return rows.length;

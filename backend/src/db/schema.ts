@@ -519,6 +519,8 @@ export const screenings = pgTable(
     flaggedChunk: integer('flagged_chunk'),
     chunkVerdicts: jsonb('chunk_verdicts').$type<ChunkVerdict[]>().notNull().default([]),
     output: jsonb('output'),
+    /** Alfred's own notes from the result (notes.ts): not screened, merged back on approval. */
+    notes: jsonb('notes'),
     provider: text('provider').notNull(),
     model: text('model').notNull(),
     inputTokens: integer('input_tokens'),

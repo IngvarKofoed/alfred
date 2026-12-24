@@ -37,6 +37,7 @@ const risk = await import('./risk.js');
 const registry = await import('./connectors/index.js');
 const conn = await import('./connectors/connections.js');
 const { ConnectorError } = await import('./connectors/types.js');
+const notesModule = await import('./notes.js');
 const { resetSecretKey } = await import('./secrets.js');
 const { WEB_WRITE_BLOCK } = await import('./memory.js');
 const { unlockTask, userEditPatch } = await import('./taskTools.js');
@@ -743,5 +744,42 @@ describe('broken connections', () => {
     assert.equal(row.status, 'ok');
     assert.equal(row.error, null);
     assert.equal(fake.reads, 1);
+  });
+});
+
+describe('notes in connector results', () => {
+  const { splitNotes } = notesModule;
+  const exec = async (agentId: string, name: string, input: object = {}) => {
+    const flags = { untrusted: { seen: false }, priv: { seen: false } };
+    const tools = conn.connectorTools(agentId, [{ kind: 'fake', account: 'me@example.com' }], flags)!;
+    return (tools[name] as unknown as { execute: (i: unknown, o: unknown) => Promise<unknown> }).execute(input, { toolCallId: 't', messages: [] });
+  };
+
+  test('a removed or reconnect connection answers with Alfred-only text; a read result is unmarked', async () => {
+    const agent = await connected();
+    const ok = await exec(agent.id, 'fake_read');
+    assert.equal(splitNotes(ok).notes, null);
+    assert.ok('items' in (splitNotes(ok).outside as object));
+
+    fake.fail = 'auth';
+    await exec(agent.id, 'fake_read');
+    fake.fail = undefined;
+    const rec = splitNotes(await exec(agent.id, 'fake_read'));
+    assert.deepEqual(rec.outside, {});
+    assert.match(String(rec.notes!.error), /needs reconnecting in settings/);
+
+    const gone = await connected();
+    await conn.removeConnection(gone.id, 'fake');
+    const rem = splitNotes(await exec(gone.id, 'fake_read'));
+    assert.deepEqual(rem.outside, {});
+    assert.match(String(rem.notes!.error), /removed or changed while waiting/);
+  });
+
+  test('a caught error from the connector stays unmarked', async () => {
+    const agent = await connected();
+    fake.fail = 'unreachable';
+    const r = splitNotes(await exec(agent.id, 'fake_read'));
+    assert.equal(r.notes, null);
+    assert.ok((r.outside as { error: string }).error.length > 0);
   });
 });

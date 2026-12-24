@@ -320,3 +320,23 @@ describe('iCloud Calendar against Radicale', { skip: url ? false : 'set RADICALE
     assert.deepEqual(icloudCalendar.activity!('icloud_calendar_list', {}), { label: 'Listed calendars' });
   });
 });
+
+// The input checks run before any network call, so they need no Radicale.
+describe('events: input checks are Alfred-only notes', async () => {
+  const { splitNotes } = await import('./notes.js');
+  const stub = { config: { calendars: [{ id: 'c1', read: true, write: false }] }, settings: {}, credentials: {}, account: 'x', agentId: 'a' } as never;
+  const events = async (input: object) => (icloudCalendar.tools(stub).icloud_calendar_events as unknown as { execute: Exec }).execute(input, opts);
+
+  test('bad dates, a reversed or too long range and an unreadable calendar', async () => {
+    for (const [input, re] of [
+      [{ from: 'nope', to: '2027-01-02' }, /ISO timestamps/],
+      [{ from: '2027-01-05', to: '2027-01-02' }, /after from/],
+      [{ from: '2027-01-01', to: '2029-01-01' }, /at most 366 days/],
+      [{ from: '2027-01-01', to: '2027-01-02', calendar: 'other' }, /isn't one you may read/],
+    ] as const) {
+      const r = splitNotes(await events(input));
+      assert.deepEqual(r.outside, {});
+      assert.match(String(r.notes!.error), re);
+    }
+  });
+});

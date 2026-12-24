@@ -674,3 +674,33 @@ describe('through the connection layer', () => {
     assert.deepEqual(r3.connection.config, { folders: [{ id: 'INBOX', read: true, organize: false }], send: false, serverSavesSent: false, trashFolder: 'Trash', sentFolder: 'Sent' });
   });
 });
+
+describe('notes in read results', async () => {
+  const { splitNotes } = await import('./notes.js');
+
+  test('fixed input-check errors are Alfred-only; MailError text and read results are unmarked', async () => {
+    for (const [name, input, re] of [
+      ['email_search', { since: 'x' }, /since must be a date/],
+      ['email_search', { before: 'x' }, /before must be a date/],
+      ['email_search', { folder: 'Junk' }, /isn't one you may read/],
+      ['email_read', { id: 'garbage' }, /Invalid message id/],
+      ['email_read', { id: 'Junk:1:1' }, /isn't one you may read/],
+    ] as const) {
+      const r = splitNotes(await run(name, input));
+      assert.deepEqual(r.outside, {}, name);
+      assert.match(String(r.notes!.error), re);
+    }
+    const id = await idOf('Christmas concert');
+    const ref = id.split(':');
+    const gone = splitNotes(await run('email_read', { id: `INBOX:${ref[1]}:9999` }));
+    assert.deepEqual(gone.outside, {});
+    assert.equal(gone.notes!.error, GONE);
+    // A MailError (STALE) comes out of the wrapper unmarked.
+    const stale = splitNotes(await run('email_read', { id: `INBOX:${Number(ref[1]) + 1}:${ref[2]}` }));
+    assert.equal(stale.notes, null);
+    assert.equal((stale.outside as { error: string }).error, STALE);
+    // Results are unmarked.
+    assert.equal(splitNotes(await run('email_read', { id })).notes, null);
+    assert.equal(splitNotes(await search({})).notes, null);
+  });
+});

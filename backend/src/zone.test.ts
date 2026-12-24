@@ -73,6 +73,8 @@ const { listEvents, memoryEventJson, WEB_WRITE_BLOCK } = await import('./memory.
 const { preamble, runAnswer, systemPrompt, ZONE_SEARCH_LINE } = await import('./runner.js');
 const { toolsFor } = await import('./tools.js');
 const sc = await import('./screener.js');
+const { splitNotes } = await import('./notes.js');
+const isEmpty = (v: unknown) => typeof v === 'object' && v !== null && Object.keys(v).length === 0;
 const { and, eq, isNull, ne } = await import('drizzle-orm');
 type Agent = import('./db/schema.js').Agent;
 type Connector = import('./connectors/types.js').Connector<{ on: boolean }>;
@@ -467,6 +469,37 @@ describe('approved flagged results', () => {
     assert.equal((await memoryEventsOf(agent.id, '/memories/after.md'))[0]!.afterWeb, true);
   });
 
+  /** The tool-result value for `toolName` in a model call's prompt. */
+  const toolResult = (c: Call | undefined, toolName: string) => {
+    for (const m of (c?.prompt ?? []) as { role: string; content: { type: string; toolName?: string; output?: { value?: unknown } }[] }[]) {
+      if (m.role !== 'tool') continue;
+      const part = m.content.find((p) => p.type === 'tool-result' && p.toolName === toolName);
+      if (part) return part.output?.value;
+    }
+    return undefined;
+  };
+
+  test("approving a flag puts Alfred's stored notes back into the result; a row without notes resumes with its output unchanged", async () => {
+    const first = await flagged();
+    const [row] = (await screeningsOf(first.agent.id)).filter((s) => s.id === first.a.screeningId);
+    const note = 'The snapshot was cut at 50,000 characters.';
+    await db.update(screenings).set({ notes: { note } as never }).where(eq(screenings.id, row!.id));
+    calls = [];
+    queue = [say('Done.')];
+    await ap.decide(first.a.id, true);
+    await ap.settleResumes();
+    assert.deepEqual(toolResult(calls[0], 'mail_read'), { ...(row!.output as object), note });
+
+    const second = await flagged();
+    const [plain] = (await screeningsOf(second.agent.id)).filter((s) => s.id === second.a.screeningId);
+    assert.equal(plain!.notes, null);
+    calls = [];
+    queue = [say('Done.')];
+    await ap.decide(second.a.id, true);
+    await ap.settleResumes();
+    assert.deepEqual(toolResult(calls[0], 'mail_read'), plain!.output);
+  });
+
   test('an old paused snapshot with unscreenedSeen: true resumes without error and with no gates', async () => {
     const { id, a } = await flagged();
     const [paused] = await db.select().from(pausedAnswers).where(eq(pausedAnswers.messageId, id));
@@ -577,7 +610,9 @@ describe('no unscreened way in', () => {
       }
       for (const name of matched) {
         const before = (await screeningsOf(agent.id)).length;
-        await (tools[name] as unknown as { execute: (i: unknown, o: unknown) => Promise<unknown> }).execute({ url: FETCH_URL }, { toolCallId: `inv-${name}`, messages: [] });
+        const result = await (tools[name] as unknown as { execute: (i: unknown, o: unknown) => Promise<unknown> }).execute({ url: FETCH_URL }, { toolCallId: `inv-${name}`, messages: [] });
+        // A result made only of Alfred's own text (the computer is off here) is never screened or recorded.
+        if (splitNotes(result).notes && isEmpty(splitNotes(result).outside)) continue;
         assert.equal((await screeningsOf(agent.id)).length, before + 1, `${provider}/${model}: ${name} is wrapped`);
       }
     }

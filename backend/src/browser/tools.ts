@@ -15,6 +15,7 @@ import { db } from '../db/client.js';
 import { approvals } from '../db/schema.js';
 import { sendPush } from '../notify.js';
 import { canMixTools } from '../tools.js';
+import { alfredOnly, withNotes } from '../notes.js';
 import { leases, type TakeoverSource, USER_HAS_CONTROL, UserHasControl } from './lease.js';
 import { browsers } from './manager.js';
 import { BROWSER_KEYS, describeElement, elementLabel, hostOf, isBrowserTool, navigableUrl } from './names.js';
@@ -43,10 +44,23 @@ function minutesText(ms: number): string {
 
 /** The note a call gets instead of acting, right after the user had control. */
 export const takeoverNote = (ms: number, toolName: string) =>
-  `The user had control for ${minutesText(ms)}; the page may have changed. Here is the page now; act on this. Your ${toolName} call was not carried out.`;
+  `The user had control for ${minutesText(ms)}; the page may have changed. This is the page as it is now; continue from it. Your ${toolName} call was not carried out.`;
 
-/** The current page as the model gets it: URL, title, the AI snapshot (cut at 40,000 characters), and the tabs when there are several. */
-async function pageResult(session: BrowserSession, page: PwPage, flags: BrowserFlags): Promise<Record<string, unknown>> {
+/** The note of a navigation whose page didn't finish loading. */
+export const LOAD_UNFINISHED = "Loading didn't finish; this is the page as far as it loaded.";
+
+/**
+ * The current page as the model gets it: URL, title, the AI snapshot (cut at 40,000 characters), and
+ * the tabs when there are several. `extra` is more outside text (it's screened); the `note` is
+ * Alfred's own (notes.ts, not screened), and `noteOverride` replaces the cut note.
+ */
+async function pageResult(
+  session: BrowserSession,
+  page: PwPage,
+  flags: BrowserFlags,
+  extra: Record<string, unknown> = {},
+  noteOverride?: string,
+): Promise<Record<string, unknown>> {
   flags.untrusted.seen = true;
   let snapshot = await page.ariaSnapshot({ mode: 'ai', timeout: 15_000 });
   let note: string | undefined;
@@ -56,7 +70,9 @@ async function pageResult(session: BrowserSession, page: PwPage, flags: BrowserF
   }
   const pages = session.pages();
   const tabs = pages.length > 1 ? await tabList(session, page) : undefined;
-  return { url: page.url(), title: await titleOf(page), ...(tabs ? { tabs } : {}), snapshot, ...(note ? { note } : {}) };
+  const outside = { ...extra, url: page.url(), title: await titleOf(page), ...(tabs ? { tabs } : {}), snapshot };
+  note = noteOverride ?? note;
+  return withNotes(outside, note ? { note } : {});
 }
 
 async function tabList(session: BrowserSession, current: PwPage) {
@@ -69,8 +85,9 @@ type Resolved = { locator: PwLocator; role: string; name: string; label: string 
 
 /** The element of a ref in the page's latest snapshot, or why not. */
 async function resolveRef(page: PwPage, ref: string): Promise<Resolved | { error: string }> {
-  const gone = { error: `Element ${ref} isn't on the page any more; take a new snapshot (browser_snapshot) and use its refs.` };
-  if (!/^[a-z0-9]{1,20}$/i.test(ref)) return { error: `"${ref}" isn't a ref; use one like e12 from the snapshot.` };
+  // Alfred's own text, echoing only the model's ref: not screened.
+  const gone = alfredOnly({ error: `Element ${ref} isn't on the page any more; take a new snapshot (browser_snapshot) and use its refs.` });
+  if (!/^[a-z0-9]{1,20}$/i.test(ref)) return alfredOnly({ error: `"${ref}" isn't a ref; use one like e12 from the snapshot.` });
   const locator = page.locator(`aria-ref=${ref}`);
   const n = await locator.count().catch(() => 0);
   if (n !== 1) return gone;
@@ -155,12 +172,12 @@ async function withPage(
       const ms = leases.current.takeNote(agentId);
       if (ms !== null) {
         const page = await c.session.front();
-        return { ...(await pageResult(c.session, page, flags)), note: takeoverNote(ms, toolName) };
+        return pageResult(c.session, page, flags, {}, takeoverNote(ms, toolName));
       }
       return await fn(c.session, await c.session.page());
     });
   } catch (err) {
-    if (err instanceof UserHasControl) return { error: err.message };
+    if (err instanceof UserHasControl) return alfredOnly({ error: err.message });
     if (abortSignal?.aborted) throw err;
     return { error: errorText(err) };
   }
@@ -191,14 +208,15 @@ export function browserTools(
       inputSchema: z.object({ url: z.string().min(1).max(8_000).describe('The http(s) URL to open') }),
       execute: async ({ url }, { abortSignal }) => {
         const u = navigableUrl(url);
-        if (!u) return { error: 'Only http and https pages can be opened.' };
+        if (!u) return alfredOnly({ error: 'Only http and https pages can be opened.' });
         return withPage(agentId, 'browser_navigate', flags, abortSignal, async (session, page) => {
           try {
             await page.goto(u.href, { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
           } catch (err) {
             if (abortSignal?.aborted) throw err;
             // A slow page may still have content worth reading.
-            return { ...(await pageResult(session, page, flags)), note: `Loading didn't finish: ${errorText(err)}` };
+            // The error is outside text (it can carry the page's host): its own field, screened.
+            return pageResult(session, page, flags, { loadError: errorText(err) }, LOAD_UNFINISHED);
           }
           return pageResult(session, await session.page(), flags);
         });
@@ -224,7 +242,7 @@ export function browserTools(
           if (changed) return { error: changed };
           await el.locator.click({ timeout: ACTION_TIMEOUT_MS });
           await settle(page);
-          return { element: el.name || el.role, ...(await pageResult(session, await session.page(), flags)) };
+          return pageResult(session, await session.page(), flags, { element: el.name || el.role });
         }),
     }),
 
@@ -249,7 +267,7 @@ export function browserTools(
             await el.locator.press('Enter', { timeout: ACTION_TIMEOUT_MS });
             await settle(page);
           }
-          return { element: el.name || el.role, ...(await pageResult(session, await session.page(), flags)) };
+          return pageResult(session, await session.page(), flags, { element: el.name || el.role });
         }),
     }),
 
@@ -278,12 +296,12 @@ export function browserTools(
               flags.untrusted.seen = true;
               return { tabs: await tabList(session, page) };
             case 'select':
-              if (index === undefined) return { error: 'Give the index of the tab to select.' };
+              if (index === undefined) return alfredOnly({ error: 'Give the index of the tab to select.' });
               return pageResult(session, await session.select(index), flags);
             case 'new':
               return pageResult(session, await session.newTab(), flags);
             case 'close':
-              if (index === undefined) return { error: 'Give the index of the tab to close.' };
+              if (index === undefined) return alfredOnly({ error: 'Give the index of the tab to close.' });
               await session.close(index);
               return pageResult(session, await session.page(), flags);
           }
