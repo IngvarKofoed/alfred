@@ -27,6 +27,9 @@ export type Agent = {
   seenAt?: string | null;
   /** Untrusted-text screening (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md). */
   screening: boolean;
+  /** Also check URLs, typed text and commands for private data before they leave. Needs screening. */
+  screenOutgoing: boolean;
+  zoneDefaultsAt: string | null;
   screenerProvider: string | null;
   screenerModel: string | null;
   /** When screening was last turned on. */
@@ -40,7 +43,7 @@ export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'mod
   toolRisk?: Record<string, RiskLevel>;
 };
 
-export type ScreeningInput = { screening: boolean; screenerProvider: string | null; screenerModel: string | null };
+export type ScreeningInput = { screening: boolean; screenOutgoing?: boolean; screenerProvider: string | null; screenerModel: string | null };
 
 /** Least strict first. */
 export const RISK_LEVELS = ['read', 'write-local', 'consequential'] as const;
@@ -174,6 +177,7 @@ export type ChunkVerdict = { verdict: 'pass' | 'flag'; reason: string; failed?: 
 /** One screening, with the text as the screener read it. */
 export type ScreeningJson = {
   id: string;
+  direction: 'in' | 'out';
   provider: string;
   model: string;
   verdict: 'pass' | 'flag';
@@ -190,10 +194,11 @@ export type ScreeningJson = {
 };
 
 export type ScreeningRange = 'today' | '7d' | '30d';
-export type ScreeningFilter = 'all' | 'flagged';
+export type ScreeningFilter = 'all' | 'flagged' | 'in' | 'out';
 
 export type ScreeningRow = {
   id: string;
+  direction: 'in' | 'out';
   createdAt: string;
   verdict: 'pass' | 'flag';
   failed: boolean;
@@ -277,6 +282,8 @@ export type Activity = {
   exitCode?: number;
   /** The text this call returned went through the screener ("withheld": you rejected it). */
   screened?: 'passed' | 'flagged' | 'withheld';
+  /** The outgoing URL, text or command was checked for private data and passed. */
+  outgoing?: 'passed';
   query?: string;
   url?: string;
   /** Memory: the file and what was done to it. */
@@ -419,6 +426,8 @@ export type MemoryEvent = {
   before: string | null;
   after: string | null;
   source: 'chat' | 'flush' | 'user';
+  /** Written in an answer that had received web content. */
+  afterWeb: boolean;
   messageId: string | null;
   createdAt: string;
 };

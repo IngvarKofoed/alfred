@@ -11,7 +11,10 @@ import { z } from 'zod';
 import { LeaseBusy, leases } from './lease.js';
 import { BROWSER_LONG_ACTIONS, BrowserError, browsers } from './manager.js';
 
-type FindAgent = (id: string) => Promise<{ id: string } | undefined>;
+type FindAgent = (id: string) => Promise<{ id: string; screening?: boolean } | undefined>;
+
+/** The browser can't be turned off while screening is on (docs/specs/2026-12-24-safe-zone-for-screened-agents.md). */
+export const SCREENING_OFF_FIRST = 'Turn screening off first: it uses the browser for search.';
 
 /** WebSocket close codes the Browser view acts on. */
 export const VNC_CLOSE = {
@@ -40,6 +43,7 @@ export function browserRoutes(app: FastifyInstance, findAgent: FindAgent): void 
     const agent = await findAgent(req.params.id);
     if (!agent) return reply.code(404).send({ error: 'Agent not found' });
     const { action } = actionInput.parse(req.body);
+    if (action === 'disable' && agent.screening) return reply.code(409).send({ error: SCREENING_OFF_FIRST });
     try {
       const state = await browsers.current.act(agent.id, action);
       return reply.code(BROWSER_LONG_ACTIONS.includes(action) ? 202 : 200).send(state);

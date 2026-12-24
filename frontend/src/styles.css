@@ -542,7 +542,6 @@ pre.file-preview { background: var(--bg); border-radius: var(--r-sm); padding: 0
 /* Screening (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md) */
 .screening-settings { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--border); padding-top: 1rem; }
 .screening-settings h2 { margin: 0; font-family: var(--font-name); font-size: 1rem; font-weight: 600; display: flex; align-items: center; gap: 0.5rem; }
-.badge-experiment { color: var(--accent); background: var(--accent-soft); font-family: var(--font-body); font-weight: 500; }
 .screening-settings .picker { grid-template-columns: repeat(2, 1fr); }
 .screening-settings .picker[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
 .screening-how { margin: 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.85rem; display: flex; flex-direction: column; gap: 0.2rem; }
@@ -607,9 +606,6 @@ pre.file-preview { background: var(--bg); border-radius: var(--r-sm); padding: 0
   .verdict summary .cost { grid-column: 3; grid-row: 1; }
   .verdict-body { padding-left: 0.9rem; }
 }
-
-/* Usage: the new screening row */
-.usage-table tr.screening-row td:first-child::after { content: ' · experiment'; color: var(--muted); font-size: 0.8rem; }
 
 .screening-settings .muted { color: var(--muted); }
 .screening-settings .actions { align-items: center; gap: 0.9rem; }

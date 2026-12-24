@@ -21,7 +21,7 @@ import {
   networkSpec,
   volumeName,
 } from './docker.js';
-import { allocateSubnet, ensureNetwork as ensureNetworkIn, SubnetsExhausted } from '../subnets.js';
+import { allocateSubnet, ensureNetwork as ensureNetworkIn, networkState, SubnetsExhausted } from '../subnets.js';
 import { type ChangedFile, type ExecdClient, execdClient } from './execd.js';
 
 type Log = (err: unknown, msg: string) => void;
@@ -183,6 +183,8 @@ export function createComputerManager(opts: ManagerOptions = {}) {
   async function startExisting(api: DockerApi, r: AgentComputer): Promise<AgentComputer> {
     const c = await api.inspectContainer(containerName(r.agentId));
     if (!c.exists) return createContainer(api, r.agentId);
+    // A network with another subnet than the stored one: the container's address can't be on it, so both are made afresh.
+    if ((await networkState(api, networkName(r.agentId), r.subnet)) === 'other') return createContainer(api, r.agentId);
     r = await ensureNetwork(api, r);
     if (!c.running) await api.startContainer(containerName(r.agentId));
     await waitHealthy(r);

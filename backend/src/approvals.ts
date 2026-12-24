@@ -28,7 +28,7 @@ import { sendPush } from './notify.js';
 import { summarize } from './risk.js';
 import type { Describer } from './connectors/connections.js';
 import { type PendingApproval, type RefusedCall, type RunningAnswer, runAnswer } from './runner.js';
-import { chunkRanges, type ScreenContext, screenedText, seedClean, toolResultIds, WITHHELD_TEXT } from './screener.js';
+import { chunkRanges, type ScreenContext, screenedText, WITHHELD_TEXT } from './screener.js';
 
 /** Pending approvals older than this expire, as rejected. */
 export const APPROVAL_TTL_MS = 24 * 60 * 60_000;
@@ -494,11 +494,12 @@ export type ContinueOptions = {
   computer?: { locked: () => Promise<boolean> };
   /** The answer had the browser (docs/specs/2026-12-23-agent-browser.md). */
   browser?: boolean;
-  /**
-   * Screened agents (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): `clean`
-   * is seeded here from the screenings rows of the results in the prompt and the withheld flags.
-   */
+  /** Screened agents (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md). */
   screen?: ScreenContext;
+  /** The safe zone (docs/specs/2026-12-24-safe-zone-for-screened-agents.md): from the agent's setting now. */
+  zone?: boolean;
+  /** Screen outgoing, from the agent's setting now. */
+  screenOutgoing?: boolean;
   signal: AbortSignal;
   onPart?: (part: LivePart) => void;
   log?: Log;
@@ -524,11 +525,6 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
   if (rows.some((r) => r.status === 'pending')) throw new Error('Some approvals are still pending.');
   const screened = await applyScreeningDecisions(paused);
   const msgs = screened.messages;
-  if (opts.screen) {
-    const seeded = await seedClean(paused.agentId, toolResultIds(msgs), screened.withheld, s.unscreenedSeen ?? false, opts.screen.passedPrivate);
-    for (const id of seeded) opts.screen.clean.add(id);
-    opts.screen.unscreened.seen ||= s.unscreenedSeen ?? false;
-  }
   const prompt = ids.length
     ? withResponses(msgs, ids.map((id) => rows.find((r) => r.id === id) ?? { id, status: 'cancelled' as const, reason: 'missing' }))
     : msgs;
@@ -548,6 +544,8 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
     computer: opts.computer,
     browser: opts.browser,
     screen: opts.screen,
+    zone: opts.zone,
+    screenOutgoing: opts.screenOutgoing,
     decidedCallIds: new Set(rows.map((r) => r.toolCallId)),
     onPart: opts.onPart,
     log: opts.log,
@@ -562,9 +560,8 @@ const jsonOutput = (value: unknown) => ({ type: 'json' as const, value: (value ?
 
 /**
  * The decided screening approvals of a paused answer, applied to its saved messages: an approved
- * flag gets the stored output back (and today's flags, from the guard, since it isn't clean); a
- * rejected or expired one gets the withheld text and the user's reason, and its id is returned to
- * go into `clean`. Returns the approved ones' ids, which become `done` once the answer has started;
+ * flag gets the stored output back (in the zone, it raises no gate, like a pass); a rejected or
+ * expired one gets the withheld text and the user's reason. Returns the approved ones' ids, which become `done` once the answer has started;
  * rejected and expired keep their status, which the Screening view shows.
  */
 export async function applyScreeningDecisions(
@@ -684,6 +681,8 @@ export type ScreeningJson = {
   provider: string;
   model: string;
   verdict: 'pass' | 'flag';
+  /** `out`: an outgoing check, whose text is the checked URL, text or command as is. */
+  direction: 'in' | 'out';
   reason: string;
   failed: boolean;
   chunks: number;
@@ -695,13 +694,15 @@ export type ScreeningJson = {
 };
 
 export function screeningJson(s: Screening): ScreeningJson {
-  const text = s.output === null || s.output === undefined ? null : screenedText(s.output);
-  const ranges = text === null ? [] : chunkRanges(text.length);
+  const text = s.output === null || s.output === undefined ? null : s.direction === 'out' && typeof s.output === 'string' ? s.output : screenedText(s.output);
+  // An outgoing check reads its value whole, in one part.
+  const ranges: [number, number][] = text === null ? [] : s.direction === 'out' ? [[0, text.length]] : chunkRanges(text.length);
   return {
     id: s.id,
     provider: s.provider,
     model: s.model,
     verdict: s.verdict,
+    direction: s.direction,
     reason: s.reason,
     failed: s.failed,
     chunks: s.chunks,

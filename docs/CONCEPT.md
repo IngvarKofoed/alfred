@@ -53,7 +53,7 @@ The platform runs as background services on a dedicated Ubuntu host. It does not
 
 ## Guiding principles
 
-1. **Untrusted content is the main threat.** Agents read web pages, emails and documents that may contain instructions aimed at the agent (prompt injection). Consequential actions require explicit user approval. Network access is restricted. Content from tools is treated as data, not instructions.
+1. **Untrusted content is the main threat.** Agents read web pages, emails and documents that may contain instructions aimed at the agent (prompt injection). Consequential actions require explicit user approval. Network access is restricted. Content from tools is treated as data, not instructions. By default, an agent runs with a safe zone: everything entering from outside is screened by a separate model, and nothing inside the zone raises a lockdown; consequential actions still require approval.
 2. **Intelligence outside, execution inside.** Agent loops, LLM credentials and memory live in the central backend. Execution containers are disposable workers with no access to secrets or to other agents.
 3. **Durable by default.** Every agent run can survive a crash or reboot and resume where it left off.
 4. **Bounded autonomy.** Every agent has explicit limits on spending, steps and permissions. Proactive behaviour must never run away silently.

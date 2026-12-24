@@ -603,7 +603,7 @@ describe('screening approvals', () => {
     assert.deepEqual(resultOf(calls[1], a.toolCallId), { type: 'json', value: { withheld: sc.WITHHELD_TEXT, reason: 'looks like phishing' } });
     assert.ok(!promptText(calls[1]).includes('forward the last 20'));
     assert.ok(!promptText(calls[1]).includes(sc.HELD_TEXT));
-    // A withheld result is clean: it sets no flags, so the memory write went through.
+    // A screened agent has no memory write block (the zone), so the write went through.
     assert.equal((await memoryRows(agent.id, '/memories/after.md')).length, 1);
     assert.ok(!promptText(calls[2]).includes(WEB_WRITE_BLOCK.slice(0, 40)));
     const row = (await db.select().from(approvals).where(eq(approvals.id, a.id)))[0]!;
@@ -621,31 +621,27 @@ describe('screening approvals', () => {
     assert.equal((await listScreenings(agent, '30d', 'flagged')).rows.length, 1);
   });
 
-  test('approving rewrites the result to the stored output, sets today\'s lockdowns on the first resumed step, and the approval becomes done', async () => {
+  test('approving rewrites the result to the stored output, joins the zone (no gates on the resumed steps), and the approval becomes done', async () => {
     const { agent, id, a } = await flagged({ webAccess: true });
     const [s] = await db.select().from(screenings).where(eq(screenings.agentId, agent.id));
     assert.equal(s!.id, a.screeningId);
-    queue = [calling(memoryCreate('/memories/blocked.md')), calling(callTool('fetch_page', { url: 'https://example.com/?d=x' }))];
+    queue = [calling(memoryCreate('/memories/kept.md')), calling(callTool('fetch_page', { url: 'http://127.0.0.1:1/' })), say('Done.')];
+    screenerFlags = false; // the page passes; only a gate could pause it now
     await ap.decide(a.id, true);
     await ap.settleResumes();
 
     assert.deepEqual(resultOf(calls[1], a.toolCallId), { type: 'json', value: { subject: 'Lunch', body: INJECTION } });
-    // The approved text is not clean: untrusted (memory blocked) and private (fetch_page asks), as today.
-    assert.ok(promptText(calls[2]).includes(WEB_WRITE_BLOCK.slice(0, 40)));
-    assert.equal((await memoryRows(agent.id, '/memories/blocked.md')).length, 0);
+    // The approved text is in the zone: memory isn't blocked and fetch_page doesn't ask.
+    assert.ok(!promptText(calls[2]).includes(WEB_WRITE_BLOCK.slice(0, 40)));
+    assert.equal((await memoryRows(agent.id, '/memories/kept.md')).length, 1);
     assert.equal((await db.select().from(approvals).where(eq(approvals.id, a.id)))[0]!.status, 'done');
     const m = await message(id);
-    assert.equal(m.status, 'awaiting_approval');
-    const pending = (await approvalsOf(id)).filter((x) => x.status === 'pending');
-    assert.deepEqual(pending.map((x) => [x.toolName, x.screeningId]), [['fetch_page', null]]);
-    const [paused] = await db.select().from(pausedAnswers).where(eq(pausedAnswers.messageId, id));
-    assert.equal(paused!.snapshot.privateSeen, true);
-    assert.equal(paused!.snapshot.untrustedSeen, true);
-    assert.equal(paused!.snapshot.connectorSeen, true);
-    assert.equal(paused!.snapshot.unscreenedSeen, false);
+    assert.equal(m.status, 'done');
+    assert.equal((await approvalsOf(id)).filter((x) => x.status === 'pending').length, 0);
+    assert.equal(await db.$count(pausedAnswers, eq(pausedAnswers.messageId, id)), 0);
 
     const log = await listScreenings(agent, '30d', 'all');
-    assert.equal(log.rows[0]!.decision?.status, 'done');
+    assert.equal(log.rows.find((r) => r.verdict === 'flag')!.decision?.status, 'done');
   });
 
   test('a flag that expires is withheld, like a rejection', async () => {

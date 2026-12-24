@@ -214,6 +214,7 @@ function ActivityRow({ agentId, activity, live }: { agentId: string; activity: A
     <div className="activity">
       <ActivityLabel activity={activity} />
       {activity.screened && <span> · {SCREENED_NOTES[activity.screened]}</span>}
+      {activity.outgoing === 'passed' && <span> · outgoing: passed</span>}
       {working}
       {failure}
       {fileId && <ShownImage url={shownUrl(agentId, fileId)} alt={caption || activity.detail} caption={caption} />}

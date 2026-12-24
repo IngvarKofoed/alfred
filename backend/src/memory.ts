@@ -114,6 +114,11 @@ export type MemoryContext = {
   readOnly?: boolean | string;
   /** Returns an error when writes are blocked right now (after web content in this answer). */
   writeBlock?: () => string | undefined;
+  /**
+   * The safe zone (docs/specs/2026-12-24-safe-zone-for-screened-agents.md): true once the answer has
+   * read web content. A change logged while it's true is marked `afterWeb`, so the owner can find it.
+   */
+  afterWeb?: () => boolean;
 };
 
 export type MemoryInput = {
@@ -136,7 +141,7 @@ const READ_ONLY = 'Error: Memory is read-only here. You can view memory files bu
 async function logEvent(
   tx: Tx,
   agentId: string,
-  ctx: Pick<MemoryContext, 'source' | 'messageId'>,
+  ctx: Pick<MemoryContext, 'source' | 'messageId' | 'afterWeb'>,
   e: { path: string; action: MemoryAction; before: string | null; after: string | null; newPath?: string },
 ) {
   await tx.insert(memoryEvents).values({
@@ -148,6 +153,7 @@ async function logEvent(
     after: e.after,
     source: ctx.source,
     messageId: ctx.messageId ?? null,
+    afterWeb: ctx.afterWeb?.() ?? false,
   });
 }
 
@@ -328,6 +334,22 @@ export async function deleteFile(agentId: string, rawPath: string): Promise<{ ok
   const r = await memoryCommand(agentId, { command: 'delete', path }, { source: 'user' });
   if (!r.ok) return { error: `No memory file ${path}.`, code: 404 };
   return { ok: true };
+}
+
+/** One change as the Memory panel's history gets it; `afterWeb` marks a zone write after web content. */
+export function memoryEventJson(e: MemoryEvent) {
+  return {
+    id: e.id,
+    path: e.path,
+    ...(e.newPath ? { newPath: e.newPath } : {}),
+    action: e.action,
+    before: e.before,
+    after: e.after,
+    source: e.source,
+    messageId: e.messageId,
+    afterWeb: e.afterWeb,
+    createdAt: e.createdAt,
+  };
 }
 
 /** The change log, newest first. */

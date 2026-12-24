@@ -39,10 +39,10 @@ import { chatCostToday, taskCostToday } from './cost.js';
 import { db } from './db/client.js';
 import { agents, compactions, messages, type Agent, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
 import { isNotice } from './history.js';
-import { deleteFile, ensureMemoryFile, listEvents, listFiles, putFile } from './memory.js';
+import { deleteFile, ensureMemoryFile, listEvents, listFiles, memoryEventJson, putFile } from './memory.js';
 import { availableProviders, ModelSelectionError, resolveModel, taskSupport } from './llm.js';
 import { listScreenings, parseFilter, screeningDetail } from './screeningLog.js';
-import { screenerRefusal } from './screener.js';
+import { applyZoneDefaults, applyZoneDefaultsAll, screenerRefusal } from './screener.js';
 import { deleteSubscription, pushPublicKey, saveSubscription, unreadSql } from './notify.js';
 import { errorText } from './runner.js';
 import { checkToolRisk, toolList } from './risk.js';
@@ -89,10 +89,16 @@ const agentInput = z.object({
   dailyBudgetUsd: z.coerce.number().min(0).max(1000).default(10),
   /** Tools raised above their default level; stricter only (docs/specs/2026-12-22-tool-risk-and-approvals.md). */
   toolRisk: z.record(z.string(), z.string()).default({}),
-  /** The screening experiment (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md); off by default. */
+  /**
+   * Screening (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): needs the browser,
+   * which a new agent doesn't have yet, so `applyZoneDefaults` turns both on after creation
+   * (docs/specs/2026-12-24-safe-zone-for-screened-agents.md).
+   */
   screening: z.boolean().default(false),
   screenerProvider: z.string().min(1).nullable().default(null),
   screenerModel: z.string().min(1).nullable().default(null),
+  /** Screen outgoing: only with screening. */
+  screenOutgoing: z.boolean().default(false),
   /** The tile's look; null is the letter and the hashed colour (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
   icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable().default(null),
   hue: z.number().int().min(0).max(359).nullable().default(null),
@@ -109,14 +115,16 @@ const agentPatch = agentInput
     screening: z.boolean(),
     screenerProvider: z.string().min(1).nullable(),
     screenerModel: z.string().min(1).nullable(),
+    screenOutgoing: z.boolean(),
     icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable(),
     hue: z.number().int().min(0).max(359).nullable(),
   })
   .partial();
 
 /** 400 when the screener settings can't be saved (see `screenerRefusal`). */
-function checkScreener(before: Parameters<typeof screenerRefusal>[0], patch: Parameters<typeof screenerRefusal>[1]): void {
-  const error = screenerRefusal(before, patch);
+async function checkScreener(agentId: string | null, before: Parameters<typeof screenerRefusal>[0], patch: Parameters<typeof screenerRefusal>[1]): Promise<void> {
+  const browserOn = agentId ? await browsers.current.enabled(agentId) : false;
+  const error = screenerRefusal(before, patch, browserOn);
   if (error) throw new BadRequest(error);
 }
 
@@ -200,12 +208,16 @@ app.post('/api/agents', async (req, reply) => {
   const input = agentInput.parse(req.body);
   const level = checkSelection(input.provider, input.model, input.level);
   const toolRisk = toolRiskOf(input.toolRisk);
-  checkScreener(null, input);
-  const [agent] = await db
+  await checkScreener(null, null, input);
+  const [inserted] = await db
     .insert(agents)
     .values({ ...input, level, toolRisk, screeningSince: input.screening ? new Date() : null })
     .returning();
-  await ensureMemoryFile(agent!.id);
+  await ensureMemoryFile(inserted!.id);
+  // Browser and screening on by default (docs/specs/2026-12-24-safe-zone-for-screened-agents.md).
+  // Creation never fails because of it: an agent the defaults couldn't reach gets them at the next boot.
+  await applyZoneDefaults(inserted!.id).catch((err) => appLog(err, 'applying the browser and screening defaults failed'));
+  const agent = (await findAgent(inserted!.id)) ?? inserted;
   return reply.code(201).send(agent);
 });
 
@@ -222,12 +234,14 @@ app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req, reply) => {
   const level = checkSelection(merged.provider, merged.model, merged.level);
   const { toolRisk: riskInput, ...rest } = patch;
   const toolRisk = riskInput === undefined ? undefined : toolRiskOf(riskInput);
-  checkScreener(agent, patch);
+  await checkScreener(agent.id, agent, patch);
   // "On since": set when screening is turned on, cleared when it's turned off.
   const screeningSince = merged.screening === agent.screening ? undefined : merged.screening ? new Date() : null;
+  // Screen outgoing needs screening: turning screening off clears it.
+  const outgoing = merged.screening ? {} : { screenOutgoing: false };
   const [updated] = await db
     .update(agents)
-    .set({ ...rest, level, ...(toolRisk ? { toolRisk } : {}), ...(screeningSince !== undefined ? { screeningSince } : {}), updatedAt: new Date() })
+    .set({ ...rest, level, ...(toolRisk ? { toolRisk } : {}), ...(screeningSince !== undefined ? { screeningSince } : {}), ...outgoing, updatedAt: new Date() })
     .where(eq(agents.id, agent.id))
     .returning();
   return updated;
@@ -376,17 +390,7 @@ app.get<{ Params: { id: string }; Querystring: { offset?: string } }>('/api/agen
   if (!agent) return reply.code(404).send({ error: 'Agent not found' });
   const offset = z.coerce.number().int().min(0).catch(0).parse(req.query.offset ?? 0);
   const rows = await listEvents(agent.id, offset);
-  return rows.map((e) => ({
-    id: e.id,
-    path: e.path,
-    ...(e.newPath ? { newPath: e.newPath } : {}),
-    action: e.action,
-    before: e.before,
-    after: e.after,
-    source: e.source,
-    messageId: e.messageId,
-    createdAt: e.createdAt,
-  }));
+  return rows.map(memoryEventJson);
 });
 
 /** The agent's compactions, oldest first. */
@@ -674,7 +678,7 @@ app.get<{ Params: { id: string }; Querystring: { range?: string; filter?: string
   const range = parseRange(req.query.range);
   if (!range) return badRequest(reply, 'range must be "today", "7d" or "30d".');
   const filter = parseFilter(req.query.filter);
-  if (!filter) return badRequest(reply, 'filter must be "all" or "flagged".');
+  if (!filter) return badRequest(reply, 'filter must be "all", "flagged", "in" or "out".');
   return listScreenings(agent, range, filter, new Date());
 });
 
@@ -738,7 +742,13 @@ await scheduler.start();
 // Starts the containers of agents whose computer is on; in the background, never throws.
 void computers.current.startAll().catch((err) => appLog(err, 'starting agent computers failed'));
 // And their browsers, connecting Playwright once each is up.
-void browsers.current.startAll().catch((err) => appLog(err, 'starting agent browsers failed'));
+// Then browser and screening on, once, for agents that don't have the defaults yet
+// (docs/specs/2026-12-24-safe-zone-for-screened-agents.md).
+void browsers.current
+  .startAll()
+  .catch((err) => appLog(err, 'starting agent browsers failed'))
+  .then(() => applyZoneDefaultsAll(appLog))
+  .catch((err) => appLog(err, 'applying the browser and screening defaults failed'));
 
 let shuttingDown = false;
 async function shutdown(signal: string) {

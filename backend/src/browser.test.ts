@@ -97,8 +97,9 @@ class FakeDocker implements DockerApi {
   async imageExists() {
     return true;
   }
-  async networkExists(name: string) {
-    return this.networks.has(name);
+  async networkSubnets(name: string) {
+    const n = this.networks.get(name);
+    return n && (n.IPAM?.Config ?? []).map((c) => c.Subnet as string);
   }
   async alfredSubnets() {
     return [...this.networks.values()].flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet as string));
@@ -557,6 +558,31 @@ describe('manager', () => {
     assert.equal((await bmgr.browsers.current.state(d.id)).status, 'running');
     assert.equal((await browserRow(d.id))!.subnet, '10.213.7.0/24');
     assert.equal(docker.networks.get(`alfred-browser-${d.id}`)!.IPAM!.Config![0]!.Subnet, '10.213.7.0/24');
+  });
+
+  test('a leftover network with another subnet than the row is made afresh: on enable, and at startup with an existing container', async () => {
+    const net = (id: string) => `alfred-browser-${id}`;
+    const subnetOfNet = (id: string) => docker.networks.get(net(id))!.IPAM!.Config![0]!.Subnet;
+    // Enable: the row is turned on again, and a network from an earlier row has 10.213.200.0/24.
+    const a = await makeAgent();
+    await bmgr.browsers.current.act(a.id, 'enable');
+    await bmgr.browsers.current.settled(a.id);
+    await bmgr.browsers.current.act(a.id, 'disable');
+    docker.networks.set(net(a.id), { Name: net(a.id), IPAM: { Config: [{ Subnet: '10.213.200.0/24' }] } });
+    await bmgr.browsers.current.act(a.id, 'enable');
+    await bmgr.browsers.current.settled(a.id);
+    assert.equal((await bmgr.browsers.current.state(a.id)).status, 'running');
+    assert.equal(subnetOfNet(a.id), (await browserRow(a.id))!.subnet);
+
+    // Startup: the container exists, but its network has another subnet: both are recreated.
+    docker.networks.set(net(a.id), { Name: net(a.id), IPAM: { Config: [{ Subnet: '10.213.201.0/24' }] } });
+    docker.calls = [];
+    await bmgr.browsers.current.startAll();
+    await bmgr.browsers.current.settled(a.id);
+    assert.equal((await bmgr.browsers.current.state(a.id)).status, 'running');
+    assert.equal(subnetOfNet(a.id), (await browserRow(a.id))!.subnet);
+    assert.ok(docker.calls.some((c) => c.startsWith(`removeNetwork ${net(a.id)}`)));
+    assert.ok(docker.calls.some((c) => c.startsWith(`createContainer ${net(a.id)}`)));
   });
 
   test('restart stops with the 10 s grace; reset keeps the profile; delete-profile removes it; disable', async () => {

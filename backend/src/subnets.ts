@@ -54,10 +54,22 @@ export function allocateSubnet<T>(api: DockerApi | undefined, insert: (subnet: s
   });
 }
 
+/**
+ * Whether the named network is missing, has this subnet, or has another one (e.g. left over from
+ * an earlier row of the same agent, or from another database on the same Docker): a container
+ * given an address in the stored subnet can't join it.
+ */
+export async function networkState(api: DockerApi, name: string, subnet: string): Promise<'missing' | 'match' | 'other'> {
+  const subnets = await api.networkSubnets(name);
+  if (!subnets) return 'missing';
+  return subnets.includes(subnet) ? 'match' : 'other';
+}
+
 const isOverlap = (err: unknown) => /overlap/i.test(err instanceof Error ? err.message : String(err));
 
 /**
- * Creates the network when it's missing. When Docker refuses the subnet as overlapping another
+ * Creates the network when it's missing, and recreates it when it has another subnet than the
+ * stored one (its containers must be gone first: the managers recreate the container then). When Docker refuses the subnet as overlapping another
  * network (one this backend doesn't know of), picks another from the pool, stores it with
  * `setSubnet` and tries again. Returns the subnet the network has.
  */
@@ -68,7 +80,9 @@ export async function ensureNetwork(
   spec: (subnet: string) => Docker.NetworkCreateOptions,
   setSubnet: (subnet: string) => Promise<void>,
 ): Promise<string> {
-  if (await api.networkExists(name)) return subnet;
+  const state = await networkState(api, name, subnet);
+  if (state === 'match') return subnet;
+  if (state === 'other') await api.removeNetwork(name);
   const refused: string[] = [];
   for (let attempt = 0; ; attempt++) {
     try {

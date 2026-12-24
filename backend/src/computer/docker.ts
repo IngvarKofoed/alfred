@@ -59,7 +59,8 @@ export type ContainerState = { exists: false } | { exists: true; running: boolea
 export interface DockerApi {
   ping(): Promise<void>;
   imageExists(image: string): Promise<boolean>;
-  networkExists(name: string): Promise<boolean>;
+  /** The subnets of the named network, or undefined when it doesn't exist. */
+  networkSubnets(name: string): Promise<string[] | undefined>;
   /** The subnets of every agent network Docker has (label `alfred.agent`), including orphaned ones. */
   alfredSubnets(): Promise<string[]>;
   createNetwork(opts: Docker.NetworkCreateOptions): Promise<void>;
@@ -145,12 +146,12 @@ export function dockerodeApi(host: string, port: number): DockerApi {
         throw err;
       }
     },
-    async networkExists(name) {
+    async networkSubnets(name) {
       try {
-        await d.getNetwork(name).inspect();
-        return true;
+        const n = (await d.getNetwork(name).inspect()) as { IPAM?: { Config?: { Subnet?: string }[] } };
+        return (n.IPAM?.Config ?? []).map((c) => c.Subnet).filter((x): x is string => typeof x === 'string');
       } catch (err) {
-        if (statusOf(err) === 404) return false;
+        if (statusOf(err) === 404) return undefined;
         throw err;
       }
     },

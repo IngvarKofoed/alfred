@@ -25,7 +25,7 @@ import { computerOn, withExecCard, workspaceGate, workspaceTools } from './compu
 import { answerPins, connectorDescriber, connectorFlags, connectorTools, type ContentFlags, type Pinned } from './connectors/connections.js';
 import { activeHistory, chooseCutoff, compact, type CompactResult, latestCompaction, needsCompaction, taskTitles } from './compaction.js';
 import { db } from './db/client.js';
-import { type Agent, agents, messages, type PausedAnswer, pausedAnswers } from './db/schema.js';
+import { type Agent, agents, messages, type PausedAnswer, pausedAnswers, pausedScreened } from './db/schema.js';
 import { toModelMessages } from './history.js';
 import { historyTools } from './historySearch.js';
 import { contextWindowFor, resolveModel, taskSupport } from './llm.js';
@@ -75,18 +75,18 @@ export function chatTools(
   computer = false,
   browser = false,
   screen?: ScreenContext,
+  /** The safe zone; a resumed answer that paused unscreened is screened but not in the zone. */
+  zone = Boolean(screen),
 ) {
   const support = taskSupport(agent.provider, agent.model);
   const flags: ContentFlags = { untrusted, priv, connector: connectorSeen };
-  // Screened answers (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): the tools'
-  // own result marks go nowhere; the content guard sets the flags from what wasn't passed. The
-  // workspace keeps the real priv, since its lock is about where private data went, not about text.
-  const off = () => ({ seen: false });
+  // A screened agent's safe zone (docs/specs/2026-12-24-safe-zone-for-screened-agents.md): the
+  // flags are recorded as without screening; only the gates ignore them.
   const tools = mergeTools(
-    toolsFor(agent),
-    connectorTools(agent.id, pinned, screen ? { untrusted: off(), priv: off(), connector: off() } : flags),
-    computer ? workspaceTools(agent.id, { untrusted: screen ? off() : untrusted, priv }, { show: true }) : undefined,
-    browser ? browserTools(agent, { untrusted: screen ? off() : untrusted, priv }, { source: 'chat' }) : undefined,
+    toolsFor(agent, { zone }),
+    connectorTools(agent.id, pinned, flags),
+    computer ? workspaceTools(agent.id, { untrusted, priv }, { show: true }) : undefined,
+    browser ? browserTools(agent, { untrusted, priv }, { source: 'chat' }) : undefined,
     support.ok
       ? chatTaskTools(agent, {
           stopRun: (id) => deps.stopRun(id),
@@ -100,11 +100,13 @@ export function chatTools(
         })
       : undefined,
     hasMemoryTools(agent)
-      ? memoryTool(agent.id, {
-          source: 'chat',
-          messageId,
-          writeBlock: () => (untrusted.seen ? WEB_WRITE_BLOCK : undefined),
-        })
+      ? memoryTool(
+          agent.id,
+          zone
+            ? // The zone has no write block: a write after web content is marked instead.
+              { source: 'chat', messageId, afterWeb: () => untrusted.seen }
+            : { source: 'chat', messageId, writeBlock: () => (untrusted.seen ? WEB_WRITE_BLOCK : undefined) },
+        )
       : undefined,
     hasMemoryTools(agent) ? historyTools(agent.id) : undefined,
   );
@@ -210,6 +212,8 @@ export async function chatAnswer(
     computer: computer ? workspaceGate(agent.id) : undefined,
     browser,
     screen,
+    zone: Boolean(screen),
+    screenOutgoing: Boolean(screen) && agent.screenOutgoing,
     onPart: (part) => writer.write({ ...part }),
     log,
   });
@@ -269,7 +273,7 @@ export async function chatAnswer(
           webAccess: agent.webAccess,
           untrustedSeen: untrusted.seen,
           privateSeen: priv.seen,
-          ...(screen ? { unscreenedSeen: screen.unscreened.seen } : {}),
+          ...(screen ? { screened: true } : {}),
           connectorSeen: connectorSeen.seen,
           connections: pinned,
           computer,
@@ -358,6 +362,12 @@ export async function resumeChat(pausedIn: PausedAnswer): Promise<void> {
   }
 }
 
+/** The snapshot without the marks that it was screened (set again only when it still is). */
+function withoutScreenedMark(s: PausedAnswer['snapshot']): PausedAnswer['snapshot'] {
+  const { screened: _screened, unscreenedSeen: _unscreened, ...rest } = s;
+  return rest;
+}
+
 /** The resume itself, under the lock. */
 async function continuePaused(paused: PausedAnswer, agent: Agent, controller: AbortController): Promise<void> {
   const messageId = paused.messageId!;
@@ -371,9 +381,12 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
   // The computer it paused with: its tools fail cleanly when it was turned off meanwhile.
   const computer = s.computer ?? false;
   const browser = s.browser ?? false;
-  // Screening follows the agent's setting now; clean is seeded from the screenings in continueAnswer.
+  // Screening and the zone follow the agent's setting now.
   const screener = screenerOf(agent);
   const screen = screener ? newScreenContext(screener, { agentId: agent.id, kind: 'chat', messageId }) : undefined;
+  // Only an answer that was screened when it paused resumes in the zone: one that paused unscreened
+  // may already hold unscreened text, so its gates stay (its new results are still screened).
+  const zone = Boolean(screen) && pausedScreened(s);
   const tools = chatTools(
     { id: agent.id, name: agent.name, provider: s.provider, model: s.model, webAccess: s.webAccess },
     messageId,
@@ -384,6 +397,7 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
     computer,
     browser,
     screen,
+    zone,
   );
   const log = deps.log;
 
@@ -400,6 +414,8 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       computer: computer ? workspaceGate(agent.id) : undefined,
       browser,
       screen,
+      zone,
+      screenOutgoing: zone && agent.screenOutgoing,
       signal: controller.signal,
       log,
     });
@@ -437,11 +453,12 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       contextTokens: paused.contextTokens,
       steps: paused.steps + o.steps,
       snapshot: {
-        ...s,
+        ...withoutScreenedMark(s),
         untrustedSeen: untrusted.seen,
         privateSeen: priv.seen,
         connectorSeen: connectorSeen.seen,
-        ...(screen ? { unscreenedSeen: screen.unscreened.seen } : {}),
+        // Screened throughout so far: only then may it continue in the zone.
+        ...(zone ? { screened: true } : {}),
       },
       pending: o.pending,
       replaceId: paused.id,

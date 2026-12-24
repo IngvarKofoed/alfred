@@ -24,6 +24,8 @@ type Props = {
   error?: string;
   /** The agent's current model, to say when it can't run tasks. */
   model?: ModelOption;
+  /** The agent has screening on: its locks are recorded but ignored. */
+  screening?: boolean;
   reload: () => Promise<void>;
 };
 
@@ -38,8 +40,11 @@ const RUN_LABELS: Record<RunStatus, string> = {
 
 const LOCKED_REASON =
   'Web search is off and page reads need your approval in its runs, because the task read private data (e.g. your calendar).';
+/** While screening is on, the lock is recorded but no gate reads it (docs/specs/2026-12-24-safe-zone-for-screened-agents.md). */
+const IGNORED_REASON =
+  'This task read private data. While screening is on that doesn\'t lock its runs; turning screening off locks them again.';
 
-export function Tasks({ agentId, taskId, list, error, model, reload }: Props) {
+export function Tasks({ agentId, taskId, list, error, model, screening, reload }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   // A run waiting for approval can be decided elsewhere, so it is watched like a running one.
   const running = list?.tasks.some((t) => t.lastRun?.status === 'running' || t.lastRun?.status === 'awaiting_approval');
@@ -67,6 +72,7 @@ export function Tasks({ agentId, taskId, list, error, model, reload }: Props) {
           task={list.tasks.find((t) => t.id === taskId)}
           error={error}
           model={model}
+          screening={screening}
           reload={reload}
         />
       </div>
@@ -89,7 +95,7 @@ export function Tasks({ agentId, taskId, list, error, model, reload }: Props) {
 
       {current.length === 0 && <p className="empty">No active tasks. Ask the agent in the chat to set one up.</p>}
       {current.map((t) => (
-        <TaskCard key={t.id} agentId={agentId} task={t} />
+        <TaskCard key={t.id} agentId={agentId} task={t} screening={screening} />
       ))}
 
       {finished.length > 0 && (
@@ -97,7 +103,7 @@ export function Tasks({ agentId, taskId, list, error, model, reload }: Props) {
           <summary>Finished ({finished.length})</summary>
           <div className="finished-list">
             {finished.map((t) => (
-              <TaskCard key={t.id} agentId={agentId} task={t} />
+              <TaskCard key={t.id} agentId={agentId} task={t} screening={screening} />
             ))}
           </div>
         </details>
@@ -107,11 +113,11 @@ export function Tasks({ agentId, taskId, list, error, model, reload }: Props) {
 }
 
 /** One task in the list: a link to its page, with no buttons. */
-function TaskCard({ agentId, task }: { agentId: string; task: Task }) {
+function TaskCard({ agentId, task, screening }: { agentId: string; task: Task; screening?: boolean }) {
   return (
     <a className="task" href={`#/a/${agentId}/tasks/${task.id}`}>
       <div className="task-main">
-        <TaskSummary task={task} />
+        <TaskSummary task={task} screening={screening} />
       </div>
       <ChevronIcon className="chev" />
     </a>
@@ -122,7 +128,17 @@ function TaskCard({ agentId, task }: { agentId: string; task: Task }) {
  * The title, badges, info lines and run error, on the card and the task page. A link can't hold
  * another link, so "Waiting for approval" is a link only on the page (`linkApproval`).
  */
-function TaskSummary({ task, linkApproval = false, page = false }: { task: Task; linkApproval?: boolean; page?: boolean }) {
+function TaskSummary({
+  task,
+  linkApproval = false,
+  page = false,
+  screening = false,
+}: {
+  task: Task;
+  linkApproval?: boolean;
+  page?: boolean;
+  screening?: boolean;
+}) {
   const { running, waiting } = taskActions(task);
   const last = task.lastRun;
   return (
@@ -131,9 +147,9 @@ function TaskSummary({ task, linkApproval = false, page = false }: { task: Task;
         {page ? <h2>{task.title}</h2> : <h3>{task.title}</h3>}
         <div className="task-badges">
           {task.privateNotes && (
-            <span className="badge badge-locked" title={LOCKED_REASON}>
+            <span className="badge badge-locked" title={screening ? IGNORED_REASON : LOCKED_REASON}>
               <LockIcon size={11} />
-              Locked down
+              {screening ? 'Locked · ignored while screening is on' : 'Locked down'}
             </span>
           )}
           <span className={`badge badge-${running ? 'running' : task.status}`}>{running ? 'running' : task.status}</span>
@@ -169,12 +185,14 @@ function TaskPage({
   task,
   error,
   model,
+  screening,
   reload,
 }: {
   agentId: string;
   task?: Task;
   error?: string;
   model?: ModelOption;
+  screening?: boolean;
   reload: () => Promise<void>;
 }) {
   const [panel, setPanel] = useState<'runs' | 'details'>('runs');
@@ -227,13 +245,15 @@ function TaskPage({
       {error && <p className="error">{error}</p>}
 
       <div className="task-page-head">
-        <TaskSummary task={task} linkApproval page />
+        <TaskSummary task={task} linkApproval page screening={screening} />
       </div>
 
       {task.privateNotes && (
         <p className="task-locked">
-          This task read private data, so its runs start with web search off and page reads needing your approval. Unlock
-          it once you've checked its instructions and notes; its runs then start with a fresh history.
+          {screening
+            ? 'This task read private data. While screening is on, that doesn\'t lock its runs: they fetch and browse without asking, and their pages are screened. If you turn screening off, its runs start with web search off and page reads needing your approval until you unlock it.'
+            : 'This task read private data, so its runs start with web search off and page reads needing your approval.'}{' '}
+          Unlock it once you've checked its instructions and notes; its runs then start with a fresh history.
         </p>
       )}
 

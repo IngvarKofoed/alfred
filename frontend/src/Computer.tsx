@@ -166,8 +166,12 @@ export function Computer({ agent }: { agent: Agent }) {
 
           {state.workspacePrivate && (
             <>
-              <span className="badge badge-locked">Locked down — private data in the workspace</span>
-              <small>Every command the agent runs needs your approval until you unlock the workspace.</small>
+              <span className="badge badge-locked">{agent.screening ? 'Locked · ignored while screening is on' : 'Locked down — private data in the workspace'}</span>
+              <small>
+                {agent.screening
+                  ? "Private data was written to the workspace. While screening is on, commands run without asking; if you turn screening off, every command needs your approval until you unlock it."
+                  : 'Every command the agent runs needs your approval until you unlock the workspace.'}
+              </small>
               <div className="actions">
                 <button type="button" disabled={disabled} onClick={() => setUnlocking(true)}>
                   Unlock

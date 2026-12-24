@@ -91,8 +91,9 @@ class FakeDocker implements DockerApi {
     this.calls.push(`imageExists ${image}`);
     return this.image;
   }
-  async networkExists(name: string) {
-    return this.networks.has(name);
+  async networkSubnets(name: string) {
+    const n = this.networks.get(name);
+    return n && (n.IPAM?.Config ?? []).map((c) => c.Subnet as string);
   }
   async alfredSubnets() {
     return [...this.networks.values()].flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet as string));

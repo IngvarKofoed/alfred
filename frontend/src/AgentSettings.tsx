@@ -84,7 +84,7 @@ export function AgentSettings({ agent, providers, onSaved, onScreeningSaved, onD
     try {
       const input = { ...form, dailyBudgetUsd: Number(budget) };
       // The Screening section saves by itself; the copy in this form may be stale.
-      for (const key of ['screening', 'screenerProvider', 'screenerModel', 'screeningSince'] as const) {
+      for (const key of ['screening', 'screenOutgoing', 'zoneDefaultsAt', 'screenerProvider', 'screenerModel', 'screeningSince'] as const) {
         delete (input as Partial<Agent>)[key];
       }
       // Only what is stricter than the default is stored. Without the list, leave it as it was.

@@ -10,7 +10,8 @@ import { type ApprovalStatus, approvals, type ChunkVerdict, screenings, tasks } 
 import { startOfLocalDayBefore } from './time.js';
 import { type UsageRange, usageSince } from './usage.js';
 
-export const SCREENING_FILTERS = ['all', 'flagged'] as const;
+/** `in`: tool results read before the agent; `out`: outgoing checks (docs/specs/2026-12-24-safe-zone-for-screened-agents.md). */
+export const SCREENING_FILTERS = ['all', 'flagged', 'in', 'out'] as const;
 export type ScreeningFilter = (typeof SCREENING_FILTERS)[number];
 
 /** At most this many verdicts are listed; totals count them all. */
@@ -28,6 +29,8 @@ export type ScreeningRow = {
   id: string;
   createdAt: string;
   verdict: 'pass' | 'flag';
+  /** `out`: an outgoing check; its `source` is the call and its text the checked value. */
+  direction: 'in' | 'out';
   failed: boolean;
   reason: string;
   toolName: string;
@@ -102,6 +105,7 @@ export async function listScreenings(
         id: screenings.id,
         createdAt: screenings.createdAt,
         verdict: screenings.verdict,
+        direction: screenings.direction,
         failed: screenings.failed,
         reason: screenings.reason,
         toolName: screenings.toolName,
@@ -126,7 +130,13 @@ export async function listScreenings(
     .from(screenings)
     .leftJoin(tasks, eq(screenings.taskId, tasks.id))
     .leftJoin(approvals, eq(approvals.screeningId, screenings.id))
-    .where(filter === 'flagged' ? and(inRange, eq(screenings.verdict, 'flag')) : inRange)
+    .where(
+      filter === 'flagged'
+        ? and(inRange, eq(screenings.verdict, 'flag'))
+        : filter === 'in' || filter === 'out'
+          ? and(inRange, eq(screenings.direction, filter))
+          : inRange,
+    )
     .orderBy(desc(screenings.createdAt))
     .limit(SCREENINGS_LIMIT);
   return {

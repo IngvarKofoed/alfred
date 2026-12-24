@@ -10,6 +10,7 @@ import {
   type ScreeningRow,
   type ScreeningsResponse,
 } from './api';
+import { useBrowserState } from './browserState';
 import { dateTime, money, tokens } from './format';
 import { useRefresh } from './refresh';
 
@@ -21,6 +22,8 @@ const RANGES: { id: ScreeningRange; label: string }[] = [
 
 const FILTERS: { id: ScreeningFilter; label: string }[] = [
   { id: 'all', label: 'All' },
+  { id: 'in', label: 'In' },
+  { id: 'out', label: 'Out' },
   { id: 'flagged', label: 'Flagged' },
 ];
 
@@ -233,6 +236,7 @@ function VerdictRow({ row, agentId, providers }: { row: ScreeningRow; agentId: s
         <span className="what">
           <span className="src">
             <code>{row.toolName}</code>
+            {row.direction === 'out' && <span className="badge">Outgoing</span>}
             <span className="where">{row.kind === 'chat' ? 'Chat' : (row.taskTitle ?? 'Task')}</span>
           </span>
           <span className="target">{row.source}</span>
@@ -315,7 +319,10 @@ export function ScreeningSettings({
   const priced = providers
     .map((p) => ({ ...p, models: p.models.filter((m) => m.price) }))
     .filter((p) => p.models.length > 0);
+  const { state: browser } = useBrowserState(agent.id);
+  const browserOff = browser !== undefined && !browser.enabled;
   const [on, setOn] = useState(agent.screening);
+  const [outgoing, setOutgoing] = useState(agent.screenOutgoing);
   const [provider, setProvider] = useState(agent.screenerProvider ?? priced[0]?.id ?? '');
   const [model, setModel] = useState(
     agent.screenerModel ?? priced.find((p) => p.id === (agent.screenerProvider ?? priced[0]?.id))?.models[0]?.id ?? '',
@@ -339,7 +346,7 @@ export function ScreeningSettings({
   };
 
   const dirty =
-    on !== agent.screening || (on && (provider !== agent.screenerProvider || model !== agent.screenerModel));
+    on !== agent.screening || (on && outgoing !== agent.screenOutgoing) || (on && (provider !== agent.screenerProvider || model !== agent.screenerModel));
 
   const save = async () => {
     setBusy(true);
@@ -347,9 +354,12 @@ export function ScreeningSettings({
     try {
       const saved = await api.updateAgent(agent.id, {
         screening: on,
+        screenOutgoing: on && outgoing,
         screenerProvider: provider || null,
         screenerModel: model || null,
       });
+      setOn(saved.screening);
+      setOutgoing(saved.screenOutgoing);
       onSaved(saved);
       loadStats();
     } catch (err) {
@@ -361,20 +371,43 @@ export function ScreeningSettings({
   return (
     <section className="screening-settings" aria-labelledby="screening-heading">
       <h2 id="screening-heading">
-        Screening <span className="badge badge-experiment">Experiment</span>
+        Screening
       </h2>
       <small className="muted">
         A second model reads untrusted tool results (web pages, email, files, command output) before the agent does.
       </small>
       <label className="checkbox">
-        <input type="checkbox" role="switch" checked={on} disabled={busy} onChange={(e) => setOn(e.target.checked)} />
+        <input
+          type="checkbox"
+          role="switch"
+          checked={on}
+          disabled={busy || (browserOff && !agent.screening)}
+          onChange={(e) => setOn(e.target.checked)}
+        />
         <span>
           Screen untrusted text
+          {browserOff && !agent.screening && <small>Turn the browser on first</small>}
           {agent.screening && stats?.onSince && (
             <small>
               On since {dateTime(stats.onSince)} · {stats.week} {stats.week === 1 ? 'text' : 'texts'} screened this week
             </small>
           )}
+        </span>
+      </label>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={on && outgoing}
+          disabled={busy || !on}
+          onChange={(e) => setOutgoing(e.target.checked)}
+        />
+        <span>
+          Screen outgoing
+          <small>
+            After private data, URLs, typed text and commands are checked for private data before they leave; a flag
+            asks you.
+          </small>
         </span>
       </label>
       <div className="picker" aria-disabled={!on}>
@@ -414,8 +447,9 @@ export function ScreeningSettings({
         </li>
       </ul>
       <p className="screening-warning">
-        <strong>Weaker protection.</strong> Passed text no longer locks memory, tasks, web, browser or commands. Turning
-        screening off doesn't lock what was written to memory, tasks or the workspace while it was on.
+        <strong>Weaker protection.</strong> This is the agent's default: passed text doesn't lock memory, tasks, web,
+        browser or commands. The locks recorded while screening is on (private tasks, a locked workspace) take effect
+        again when screening is turned off.
       </p>
       {error && <p className="error">{error}</p>}
       <div className="actions">

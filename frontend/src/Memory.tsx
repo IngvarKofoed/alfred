@@ -318,6 +318,7 @@ function Change({ event, busy, onRestore }: { event: MemoryEvent } & Pick<Change
       <summary>
         {dateTime(event.createdAt)} · {SOURCE_LABELS[event.source]} {ACTION_LABELS[event.action]}{' '}
         <strong>{fileName(event.path)}</strong>
+        {event.afterWeb && <span className="badge badge-locked"> written after web content</span>}
       </summary>
       <div>
         <h4>Before</h4>

@@ -37,8 +37,14 @@ const fetchPageTool = tool({
   execute: async ({ url }, { abortSignal }) => fetchPage(url, abortSignal),
 });
 
-export function toolsFor(agent: Pick<Agent, 'provider' | 'model' | 'webAccess'>): ToolSet | undefined {
+/**
+ * The agent's web tools. With `zone` (a screened agent, docs/specs/2026-12-24-safe-zone-for-screened-agents.md),
+ * only `fetch_page`, on every provider: provider search and `urlContext` can't be screened, so they
+ * aren't offered, and the agent searches through its browser.
+ */
+export function toolsFor(agent: Pick<Agent, 'provider' | 'model' | 'webAccess'>, opts: { zone?: boolean } = {}): ToolSet | undefined {
   if (!agent.webAccess) return undefined;
+  if (opts.zone) return { fetch_page: fetchPageTool };
   switch (agent.provider) {
     case 'anthropic': {
       // Search is left out only when the catalog explicitly says it isn't supported.

@@ -11,7 +11,7 @@ import { fetch } from 'undici';
 import { containerIp, type DockerApi, type DockerConfig, dockerFromEnv, ensureResolvConf } from '../computer/docker.js';
 import { db } from '../db/client.js';
 import { type AgentBrowser, agentBrowsers, agents, type BrowserStatus } from '../db/schema.js';
-import { allocateSubnet, ensureNetwork as ensureNetworkIn, SubnetsExhausted } from '../subnets.js';
+import { allocateSubnet, ensureNetwork as ensureNetworkIn, networkState, SubnetsExhausted } from '../subnets.js';
 import {
   BROWSER_IMAGE,
   BROWSER_LABELS,
@@ -244,6 +244,8 @@ export function createBrowserManager(opts: BrowserManagerOptions = {}) {
   async function startExisting(api: DockerApi, r: AgentBrowser): Promise<AgentBrowser> {
     const c = await api.inspectContainer(browserContainerName(r.agentId));
     if (!c.exists) return createContainer(api, r.agentId);
+    // A network with another subnet than the stored one: the container's address can't be on it, so both are made afresh.
+    if ((await networkState(api, browserNetworkName(r.agentId), r.subnet)) === 'other') return createContainer(api, r.agentId);
     r = await ensureNetwork(api, r);
     if (!c.running) await api.startContainer(browserContainerName(r.agentId));
     await ready(r);

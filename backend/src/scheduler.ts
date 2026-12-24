@@ -24,7 +24,7 @@ import { answerPins, connectorDescriber, connectorFlags, connectorTools } from '
 import { taskCostToday } from './cost.js';
 import { db } from './db/client.js';
 import type { StoredPart } from './activity.js';
-import { type Agent, agents, messages, type PausedAnswer, pausedAnswers, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
+import { type Agent, agents, messages, type PausedAnswer, pausedAnswers, pausedScreened, type Task, type TaskRun, taskRuns, tasks } from './db/schema.js';
 import { taskSupport, taskSupportText } from './llm.js';
 import { memoryPrompt, memoryTool } from './memory.js';
 import { notify } from './notify.js';
@@ -678,17 +678,18 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   const pinned = s ? (s.connections ?? []) : await answerPins(runAgent);
   const computer = s ? (s.computer ?? false) : await computerOn(runAgent);
   const browser = s ? (s.browser ?? false) : await browserOn(runAgent);
-  // Screened agents (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): the tools'
-  // own result marks go nowhere (the workspace keeps the real priv for its lock); the guard sets the flags.
+  // A screened agent's safe zone (docs/specs/2026-12-24-safe-zone-for-screened-agents.md): the flags
+  // are recorded as without screening (privateNotes, the workspace lock); only the gates ignore them.
   const screener = screenerOf(agent);
   const screen = screener ? newScreenContext(screener, { agentId: agent.id, kind: 'task', taskId: task.id, taskRunId: ctx.runId }) : undefined;
-  const off = () => ({ seen: false });
+  // A continued run is in the zone only if it was screened when it paused (it may hold unscreened text otherwise).
+  const zone = Boolean(screen) && (!s || pausedScreened(s));
   const allTools = mergeTools(
-    toolsFor(runAgent),
-    connectorTools(agent.id, pinned, screen ? { untrusted: off(), priv: off(), connector: off() } : { untrusted, priv }),
-    computer ? workspaceTools(agent.id, { untrusted: screen ? off() : untrusted, priv }) : undefined,
+    toolsFor(runAgent, { zone }),
+    connectorTools(agent.id, pinned, { untrusted, priv }),
+    computer ? workspaceTools(agent.id, { untrusted, priv }) : undefined,
     // A run's takeover request posts nothing on Return Control: the task continues at its next time.
-    browser ? browserTools(agent, { untrusted: screen ? off() : untrusted, priv }, { source: 'task' }) : undefined,
+    browser ? browserTools(agent, { untrusted, priv }, { source: 'task' }) : undefined,
     // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
     memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
@@ -731,7 +732,8 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
         webAccess: runAgent.webAccess,
         untrustedSeen: untrusted.seen,
         privateSeen: priv.seen,
-        ...(screen ? { unscreenedSeen: screen.unscreened.seen } : {}),
+        // Screened throughout so far: only then may it continue in the zone.
+        ...(zone ? { screened: true } : {}),
         connections: pinned,
         computer,
         browser,
@@ -748,7 +750,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
 
   if (ctx.paused) {
     const p = ctx.paused;
-    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, browser, screen, signal: ctx.signal, log: ctx.log });
+    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, browser, screen, zone, screenOutgoing: zone && agent.screenOutgoing, signal: ctx.signal, log: ctx.log });
     const o = await r.outcome;
     await flagHistory();
     await saveRefused(refusedAt, o.refused).catch((err) => ctx.log(err, 'saving refused calls failed'));
@@ -771,6 +773,8 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     computer: gate,
     browser,
     screen,
+    zone,
+    screenOutgoing: zone && agent.screenOutgoing,
     log: ctx.log,
   });
   const o = await outcome;

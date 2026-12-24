@@ -54,6 +54,8 @@ export function Browser({ agent }: { agent: Agent }) {
   );
 
   const disabled = busy || state?.status === 'creating';
+  // A screened agent searches through the browser, so it stays on while screening is.
+  const keepOn = agent.screening && Boolean(state?.enabled);
 
   return (
     <section className="browser-settings" aria-labelledby="browser-heading">
@@ -71,12 +73,12 @@ export function Browser({ agent }: { agent: Agent }) {
                 type="checkbox"
                 role="switch"
                 checked={state.enabled}
-                disabled={disabled}
+                disabled={disabled || keepOn}
                 onChange={(e) => void act(e.target.checked ? 'enable' : 'disable')}
               />
               <span>
                 Browser on
-                <small>Turning it off keeps the profile.</small>
+                <small>{keepOn ? 'Turn screening off first' : 'Turning it off keeps the profile.'}</small>
               </span>
             </label>
           )}

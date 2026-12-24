@@ -61,6 +61,8 @@ export type Activity = {
    * the screener's verdict on this call's result, or `withheld` after the user rejected a flag.
    */
   screened?: 'passed' | 'flagged' | 'withheld';
+  /** Screen outgoing (docs/specs/2026-12-24-safe-zone-for-screened-agents.md): the call's URL, text or command passed the check. */
+  outgoing?: 'passed';
 };
 
 export type Source = { url: string; title?: string };
@@ -85,6 +87,8 @@ export type CallNotes = {
   refusal: (toolCallId: string) => string | undefined;
   /** The screener's verdict on a call's result, when it was screened. */
   screened?: (toolCallId: string) => 'passed' | 'flagged' | undefined;
+  /** The outgoing check's pass on a call, when it was checked. */
+  outgoing?: (toolCallId: string) => 'passed' | undefined;
 };
 
 export type ActivityPart = { type: 'data-activity'; id: string; data: Activity };
@@ -222,8 +226,9 @@ export class AnswerCollector {
     this.addPart(part);
     if (part.type !== 'tool-result') return;
     const screened = this.notes?.screened?.(part.toolCallId);
-    const row = screened && this.activities.get(part.toolCallId);
-    if (row) this.upsert(part.toolCallId, { ...row.data, screened });
+    const outgoing = this.notes?.outgoing?.(part.toolCallId);
+    const row = (screened || outgoing) && this.activities.get(part.toolCallId);
+    if (row) this.upsert(part.toolCallId, { ...row.data, ...(screened ? { screened } : {}), ...(outgoing ? { outgoing } : {}) });
   }
 
   /** Adds an approval request that didn't come from the stream (a flagged result). */

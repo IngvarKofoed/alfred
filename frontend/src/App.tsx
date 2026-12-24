@@ -229,6 +229,7 @@ export function App() {
                 key={current.id}
                 agentId={current.id}
                 taskId={route.taskId}
+                screening={current.screening}
                 list={tasks.list}
                 error={tasks.error}
                 model={providers.find((p) => p.id === current.provider)?.models.find((m) => m.id === current.model)}

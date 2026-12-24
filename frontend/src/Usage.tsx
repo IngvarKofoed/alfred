@@ -125,7 +125,7 @@ export function Usage({ providers }: { providers: ProviderOption[] }) {
             </article>
           ))}
           <p className="usage-note">
-            Chat includes answers, the memory flush and summaries. Screening is the cost of the screener model (experiment). Costs come from the prices in config/models.json; provider
+            Chat includes answers, the memory flush and summaries. Screening is the cost of the screener model. Costs come from the prices in config/models.json; provider
             search fees aren't included.
           </p>
         </>

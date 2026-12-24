@@ -31,14 +31,19 @@ export const agents = pgTable('agents', {
    */
   toolRisk: jsonb('tool_risk').$type<Record<string, RiskLevel>>().notNull().default({}),
   /**
-   * The screening experiment (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md):
-   * a separate model reads untrusted tool results first. The screener runs at the model's default level.
+   * Screening (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): a separate model
+   * reads untrusted tool results first. The screener runs at the model's default level. On, the
+   * agent has a safe zone (docs/specs/2026-12-24-safe-zone-for-screened-agents.md).
    */
   screening: boolean('screening').notNull().default(false),
   screenerProvider: text('screener_provider'),
   screenerModel: text('screener_model'),
   /** When screening was last turned on (settings: "On since <date>"). */
   screeningSince: timestamp('screening_since', { withTimezone: true }),
+  /** Screen outgoing: after private data, URLs, typed text and commands are checked before they run. Only with screening. */
+  screenOutgoing: boolean('screen_outgoing').notNull().default(false),
+  /** When the browser-and-screening defaults were applied (once per agent; null retries at the next boot). */
+  zoneDefaultsAt: timestamp('zone_defaults_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -213,6 +218,8 @@ export const memoryEvents = pgTable(
     before: text('before'),
     /** Content after the change; null when the file was deleted. */
     after: text('after'),
+    /** Written by a screened answer after it read web content (the zone has no write block, so this marks it). */
+    afterWeb: boolean('after_web').notNull().default(false),
     /** No `task`: task runs can't write memory. */
     source: text('source', { enum: ['chat', 'flush', 'user'] }).notNull(),
     /** For chat and flush: the answer's id. No foreign key: the answer is saved only when it ends. */
@@ -245,6 +252,11 @@ export const compactions = pgTable(
 );
 
 /** What a paused answer runs with when it continues: the agent's settings at the time it paused. */
+/** Whether a paused answer may resume in the safe zone: it was screened when it paused (old screened snapshots carry `unscreenedSeen`). */
+export function pausedScreened(s: Pick<PausedSnapshot, 'screened' | 'unscreenedSeen'>): boolean {
+  return s.screened === true || s.unscreenedSeen !== undefined;
+}
+
 export type PausedSnapshot = {
   system: string;
   provider: string;
@@ -255,8 +267,13 @@ export type PausedSnapshot = {
   untrustedSeen: boolean;
   /** The answer had received private connector data: web tools stay locked down (docs/specs/2026-12-23-connectors.md). */
   privateSeen?: boolean;
-  /** Screened answers: unscreened provider content (web search, url_context, a source) had reached it. */
+  /** Written by the screening experiment before the safe zone; only its presence is read (the answer was screened). */
   unscreenedSeen?: boolean;
+  /**
+   * The answer was screened from its start (docs/specs/2026-12-24-safe-zone-for-screened-agents.md):
+   * only then does it resume in the safe zone. One that paused unscreened may hold unscreened text.
+   */
+  screened?: boolean;
   /** Chat: a result of an untrusted or private connector was read; create_task and update_task stay gated. */
   connectorSeen?: boolean;
   /** The connections whose tools the answer had, so a resume defines the same tools. */
@@ -482,6 +499,8 @@ export const screenings = pgTable(
     /** The call's summarize() line. */
     source: text('source').notNull(),
     verdict: text('verdict', { enum: ['pass', 'flag'] }).notNull(),
+    /** `in`: a tool result read before the agent; `out`: a URL, text or command checked before it left (`output` holds it). */
+    direction: text('direction', { enum: ['in', 'out'] }).notNull().default('in'),
     reason: text('reason').notNull().default(''),
     /** The flag came from a failure (timeout, provider error, missing key, unparseable answer). */
     failed: boolean('failed').notNull().default(false),
