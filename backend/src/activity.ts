@@ -187,13 +187,15 @@ export class AnswerCollector {
   private readonly textById = new Map<string, { type: 'text' | 'reasoning'; text: string }>();
   private readonly activities = new Map<string, { type: 'data-activity'; id: string; data: Activity }>();
   private readonly citedSources: Source[] = [];
-  private readonly emittedSources: Source[] = [];
+  /** Google only: this step's `source` parts, kept for when its grounding metadata has no supports. */
+  private stepSources: Source[] = [];
   private readonly readSources: Source[] = [];
   /** Sources of the part of the answer before a pause. */
   private readonly earlierSources: Source[] = [];
 
   /**
-   * @param provider decides which source list counts: Anthropic's citations, or the sources others emit.
+   * @param provider picks how cited links are found: `text-end` citations for every provider, and for
+   *   Google the grounding supports in each step's metadata (Gemini puts no citations on `text-end`).
    * @param initial the stored parts of the answer so far, when it continues after a pause: new parts
    *   are added after them, and activity rows of calls that waited for approval are updated in place.
    */
@@ -257,7 +259,12 @@ export class AnswerCollector {
         }
         return;
       case 'source':
-        if (part.sourceType === 'url') this.emittedSources.push({ url: part.url, title: part.title });
+        // Source parts include every search result, cited or not (docs/specs/2026-12-24-sources-line-only-cited-links-and-a-tidy.md);
+        // only Google's are kept, as the fallback for a step without grounding supports.
+        if (this.provider === 'google' && part.sourceType === 'url') this.stepSources.push({ url: part.url, title: part.title });
+        return;
+      case 'finish-step':
+        if (this.provider === 'google') this.groundedSources(part.providerMetadata);
         return;
       case 'tool-call': {
         if (isWorkspaceTool(part.toolName)) {
@@ -356,6 +363,38 @@ export class AnswerCollector {
     }
   }
 
+  /**
+   * Google: the chunks the step's grounding supports point at, read from `groundingChunks` itself,
+   * never by position in the source parts (those skip non-web chunks and URLs already emitted).
+   * Without metadata or a `groundingSupports` key, the step's source parts all count.
+   */
+  private groundedSources(providerMetadata: unknown): void {
+    const buffered = this.stepSources;
+    this.stepSources = [];
+    const google = asObject(asObject(providerMetadata).google);
+    // A long answer continued over several requests reports each request's metadata as well.
+    const metas = (Array.isArray(google.groundingMetadataPerRequest) ? google.groundingMetadataPerRequest : [google.groundingMetadata]).map(asObject);
+    const grounded = metas.filter((m) => m.groundingSupports != null);
+    if (grounded.length === 0) {
+      this.citedSources.push(...buffered);
+      return;
+    }
+    for (const m of grounded) {
+      const chunks = Array.isArray(m.groundingChunks) ? m.groundingChunks : [];
+      // In the order the text first relies on them, like citations.
+      const indices = new Set<number>();
+      for (const support of Array.isArray(m.groundingSupports) ? m.groundingSupports : []) {
+        const idx = asObject(support).groundingChunkIndices;
+        if (Array.isArray(idx)) for (const i of idx) if (Number.isInteger(i)) indices.add(i);
+      }
+      for (const i of indices) {
+        const web = asObject(asObject(chunks[i]).web);
+        if (typeof web.uri !== 'string' || !web.uri) continue;
+        this.citedSources.push(typeof web.title === 'string' && web.title ? { url: web.uri, title: web.title } : { url: web.uri });
+      }
+    }
+  }
+
   /** A connector call's row, when its connector describes it. */
   private connectorRow(id: string, toolName: string, input: unknown, output: unknown, state: Activity['state'], error?: string): void {
     const a = connectorOfTool(toolName)?.activity?.(toolName, asObject(input), output);
@@ -416,12 +455,14 @@ export class AnswerCollector {
     return this.joined('reasoning');
   }
 
-  /** Links the answer used: cited ones (Anthropic) or emitted ones (others), plus pages read. */
+  /**
+   * Links the answer used, on every provider: the ones its text cites (Google: its grounding
+   * supports), plus pages read. Uncited search results don't count.
+   */
   get sources(): Source[] {
-    const used = this.provider === 'anthropic' ? this.citedSources : this.emittedSources;
     const seen = new Set<string>();
     const out: Source[] = [];
-    for (const s of [...this.earlierSources, ...used, ...this.readSources]) {
+    for (const s of [...this.earlierSources, ...this.citedSources, ...this.readSources]) {
       if (seen.has(s.url)) continue;
       seen.add(s.url);
       out.push(s.title ? { url: s.url, title: s.title } : { url: s.url });

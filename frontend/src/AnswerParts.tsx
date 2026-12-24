@@ -5,6 +5,7 @@ import { ApprovalDecision, ApprovalFacts, OutcomeBadge, shownStatus, type Answer
 import { outcomeOf } from './approvals';
 import { fileName } from './format';
 import { ApprovalsIcon, ChevronIcon } from './icons';
+import { groupBySite, siteLabel } from './sources';
 
 type Block =
   | { type: 'reasoning'; text: string }
@@ -77,19 +78,36 @@ export function AnswerParts({
           </div>
         );
       })}
-      {sources.size > 0 && (
-        <div className="sources">
-          <span>Sources</span>
-          <ul>
-            {[...sources.values()].map((source) => (
-              <li key={source.url}>
-                <ExternalLink href={source.url}>{source.title || parseUrl(source.url)?.hostname || source.url}</ExternalLink>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {sources.size > 0 && <SourcesLine sources={groupBySite([...sources.values()])} />}
     </>
+  );
+}
+
+const SHOWN_SITES = 3;
+
+/** One link per site; past three, the rest sit behind "+N more", which stays open once tapped. */
+function SourcesLine({ sources }: { sources: Source[] }) {
+  const [showAll, setShowAll] = useState(false);
+  const shown = showAll ? sources : sources.slice(0, SHOWN_SITES);
+  const hidden = sources.length - shown.length;
+  return (
+    <div className="sources">
+      <span>Sources</span>
+      <ul>
+        {shown.map((source) => (
+          <li key={source.url}>
+            <ExternalLink href={source.url}>{siteLabel(source)}</ExternalLink>
+          </li>
+        ))}
+        {hidden > 0 && (
+          <li>
+            <button type="button" className="more" onClick={() => setShowAll(true)}>
+              +{hidden} more
+            </button>
+          </li>
+        )}
+      </ul>
+    </div>
   );
 }
 

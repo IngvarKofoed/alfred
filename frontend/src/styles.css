@@ -169,9 +169,12 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .markdown + .activity, .markdown + .reasoning { margin-top: 0.6rem; }
 .activity + .markdown, .activity + .reasoning { margin-top: 0.6rem; }
 .markdown + .markdown { margin-top: 0.6rem; }
-.sources { display: flex; gap: 0.6rem; align-items: baseline; font-size: 0.85rem; margin-top: 0.6rem; }
-.sources > span { color: var(--muted); }
-.sources ul { display: flex; flex-wrap: wrap; gap: 0.1rem 0.8rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.8rem; font-size: 0.85rem; margin-top: 0.6rem; }
+.sources > span { flex-shrink: 0; color: var(--muted); white-space: nowrap; }
+.sources ul { display: contents; }
+.sources li { list-style: none; min-width: 0; max-width: 100%; }
+.sources li a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sources .more { padding: 0; min-height: 0; border: 0; background: none; color: var(--muted); font-size: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown pre { background: var(--panel); padding: 0.75rem; border-radius: var(--r-sm); overflow-x: auto; }
