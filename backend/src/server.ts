@@ -46,7 +46,7 @@ import { errorText } from './runner.js';
 import { checkToolRisk, toolList } from './risk.js';
 import { resumeTime } from './schedule.js';
 import { unlockTask, userEditPatch } from './taskTools.js';
-import { createScheduler } from './scheduler.js';
+import { createScheduler, taskMemory } from './scheduler.js';
 import { secretKey } from './secrets.js';
 
 // A set but invalid ALFRED_SECRET_KEY stops startup here, with a clear error.
@@ -442,6 +442,13 @@ app.get<{ Params: { id: string }; Querystring: { offset?: string } }>('/api/task
     .orderBy(desc(taskRuns.startedAt), desc(taskRuns.id))
     .limit(RUNS_PAGE)
     .offset(offset);
+});
+
+/** What the task's next run is shown from earlier runs, besides its notes (scheduler taskMemory). */
+app.get<{ Params: { id: string } }>('/api/tasks/:id/memory', async (req, reply) => {
+  const task = await findTask(req.params.id);
+  if (!task) return reply.code(404).send({ error: 'Task not found' });
+  return taskMemory(task);
 });
 
 const taskPatch = z.object({

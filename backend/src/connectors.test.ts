@@ -30,7 +30,7 @@ const { db } = await import('./db/client.js');
 const { agents, approvals, connections, memoryFiles, messages, pausedAnswers, taskRuns, tasks } = await import('./db/schema.js');
 const ap = await import('./approvals.js');
 const chat = await import('./chat.js');
-const { createScheduler } = await import('./scheduler.js');
+const { createScheduler, taskMemory } = await import('./scheduler.js');
 const { modelOverride } = await import('./llm.js');
 const { pushOverride } = await import('./notify.js');
 const risk = await import('./risk.js');
@@ -660,6 +660,10 @@ describe('task lock', () => {
     assert.equal(unlocked!.privateNotes, false);
     assert.ok(unlocked!.historyFrom);
     await db.insert(taskRuns).values({ taskId: task!.id, agentId: agent.id, status: 'done', content: 'POST-UNLOCK RUN' });
+    // The Tasks panel shows the same history the next run gets.
+    const shown = await taskMemory(unlocked!);
+    assert.deepEqual(shown.earlierRuns.map((r) => r.content), ['POST-UNLOCK RUN']);
+    assert.deepEqual(shown.earlierNotifications, []);
 
     queue = [say('Nothing new.')];
     await s.runNow(task!.id);

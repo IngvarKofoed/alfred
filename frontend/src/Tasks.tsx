@@ -9,6 +9,7 @@ import {
   type RunStatus,
   type Task,
   type TaskList,
+  type TaskMemory,
   type TaskRun,
 } from './api';
 import { dateTime, money } from './format';
@@ -207,16 +208,60 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
         </button>
       </div>
 
-      {details && (
-        <dl className="task-details">
-          <dt>Instructions</dt>
-          <dd>{task.instructions}</dd>
-          <dt>Notes</dt>
-          <dd>{task.notes || <span className="empty">None yet. The agent keeps notes here between runs.</span>}</dd>
-        </dl>
-      )}
+      {details && <Details task={task} />}
       {open && <Runs task={task} reload={reload} />}
     </section>
+  );
+}
+
+/** The task's instructions, and everything its next run is shown from earlier runs. */
+function Details({ task }: { task: Task }) {
+  const [memory, setMemory] = useState<TaskMemory>();
+  const [error, setError] = useState<string>();
+  const lastRun = `${task.lastRun?.id} ${task.lastRun?.status}`;
+
+  useEffect(() => {
+    let stale = false;
+    api.taskMemory(task.id).then(
+      (m) => {
+        if (stale) return;
+        setMemory(m);
+        setError(undefined);
+      },
+      (err: Error) => !stale && setError(err.message),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [task.id, lastRun, task.notes, task.historyFrom]);
+
+  const entries = (list: { at: string; content: string }[] | undefined, none: string) => {
+    if (!list) return <span className="empty">{error ? '' : 'Loading…'}</span>;
+    if (list.length === 0) return <span className="empty">{none}</span>;
+    return list.map((e, i) => (
+      <div key={i} className="task-memory-entry">
+        <time dateTime={e.at} title={dateTime(e.at)}>
+          {relative(e.at, true)}
+        </time>
+        <div>{e.content}</div>
+      </div>
+    ));
+  };
+
+  return (
+    <dl className="task-details">
+      <dt>Instructions</dt>
+      <dd>{task.instructions}</dd>
+      <dt>What the next run is shown</dt>
+      <dd className="task-memory-note">The notes and the entries below go into the next run, so it can tell what it already reported.</dd>
+      <dt>Notes</dt>
+      <dd>{task.notes || <span className="empty">None yet. Runs keep notes here for the next run.</span>}</dd>
+      <dt>Last run summaries (up to 3)</dt>
+      <dd>{entries(memory?.earlierRuns.map((r) => ({ at: r.startedAt, content: r.content })), 'None yet.')}</dd>
+      <dt>Last notifications sent (up to 5)</dt>
+      <dd>{entries(memory?.earlierNotifications.map((n) => ({ at: n.createdAt, content: n.content })), 'None yet.')}</dd>
+      {error && <dd className="error">{error}</dd>}
+    </dl>
   );
 }
 

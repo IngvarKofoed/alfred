@@ -292,6 +292,14 @@ export type Task = {
   lastRun?: TaskRun | null;
   /** The task read private connector data: its runs start locked down until unlocked (docs/specs/2026-12-23-connectors.md). */
   privateNotes?: boolean;
+  /** Set by an unlock: runs aren't shown history from before it. */
+  historyFrom?: string | null;
+};
+
+/** What the task's next run is shown from earlier runs, besides its notes, newest first. */
+export type TaskMemory = {
+  earlierRuns: { startedAt: string; content: string }[];
+  earlierNotifications: { createdAt: string; content: string }[];
 };
 
 export type TaskList = {
@@ -420,6 +428,7 @@ export const api = {
     (await request<StoredMessage[]>(`/agents/${id}/messages`)).map(toChatMessage),
   tasks: (agentId: string) => request<TaskList>(`/agents/${agentId}/tasks`),
   taskRuns: (taskId: string, offset = 0) => request<TaskRun[]>(`/tasks/${taskId}/runs?offset=${offset}`),
+  taskMemory: (taskId: string) => request<TaskMemory>(`/tasks/${taskId}/memory`),
   setTaskStatus: (taskId: string, status: 'active' | 'paused' | 'cancelled') =>
     request<unknown>(`/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   runTask: (taskId: string) => request<unknown>(`/tasks/${taskId}/run`, { method: 'POST' }),

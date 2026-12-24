@@ -127,6 +127,10 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .task-details { margin: 0; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
 .task-details dt { color: var(--muted); font-size: 0.8rem; margin-top: 0.4rem; }
 .task-details dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-details .task-memory-note { color: var(--muted); font-size: 0.8rem; }
+.task-memory-entry { padding: 0.3rem 0; border-top: 1px solid var(--border); }
+.task-memory-entry:first-child { border-top: 0; }
+.task-memory-entry time { display: block; color: var(--muted); font-size: 0.75rem; }
 .runs > button { align-self: flex-start; }
 .run { border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .run-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; color: var(--muted); font-size: 0.8rem; margin-bottom: 0.3rem; }

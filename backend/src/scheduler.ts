@@ -626,20 +626,19 @@ export function taskRunPrompt(
   ].join('\n');
 }
 
-/** Runs the task with the agent's model. */
-export async function modelRun(ctx: RunContext): Promise<RunOutput> {
-  const { task, agent } = ctx;
-  const snap = ctx.paused?.snapshot;
-  const support = taskSupport(snap?.provider ?? agent.provider, snap?.model ?? agent.model);
-  if (!support.ok) throw new Error(taskSupportText(support));
-
+/**
+ * What a run of the task is shown from earlier runs, besides its notes: the last 3 run summaries and
+ * the last 5 notifications, from after the last unlock. The Tasks panel shows the same thing.
+ * @param excludeRunId the run being started, which isn't an earlier run.
+ */
+export async function taskMemory(task: Pick<Task, 'id' | 'historyFrom'>, excludeRunId?: string) {
   const earlierRuns = await db
     .select({ startedAt: taskRuns.startedAt, content: taskRuns.content })
     .from(taskRuns)
     .where(
       and(
         eq(taskRuns.taskId, task.id),
-        sql`${taskRuns.id} <> ${ctx.runId}`,
+        excludeRunId ? sql`${taskRuns.id} <> ${excludeRunId}` : undefined,
         sql`length(${taskRuns.content}) > 0`,
         // After an unlock, history from before it isn't shown (docs/specs/2026-12-23-connectors.md).
         task.historyFrom ? gte(taskRuns.startedAt, task.historyFrom) : undefined,
@@ -653,6 +652,17 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     .where(and(eq(messages.taskId, task.id), isNotNull(messages.provider), task.historyFrom ? gte(messages.createdAt, task.historyFrom) : undefined))
     .orderBy(desc(messages.createdAt))
     .limit(5);
+  return { earlierRuns, earlierNotifications };
+}
+
+/** Runs the task with the agent's model. */
+export async function modelRun(ctx: RunContext): Promise<RunOutput> {
+  const { task, agent } = ctx;
+  const snap = ctx.paused?.snapshot;
+  const support = taskSupport(snap?.provider ?? agent.provider, snap?.model ?? agent.model);
+  if (!support.ok) throw new Error(taskSupportText(support));
+
+  const { earlierRuns, earlierNotifications } = await taskMemory(task, ctx.runId);
 
   const s = ctx.paused?.snapshot;
   // A continued run uses the model and web setting it paused with.
