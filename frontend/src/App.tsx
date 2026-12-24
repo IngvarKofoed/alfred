@@ -10,6 +10,7 @@ import { Memory } from './Memory';
 import { Screening } from './Screening';
 import { Monogram } from './Monogram';
 import { parseRoute, type Route } from './route';
+import { useFreshStart } from './freshStart';
 import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
 import { Usage } from './Usage';
@@ -20,18 +21,26 @@ import { useVisible } from './useVisible';
 // Loaded on demand: noVNC is large and runs a codec probe (a top-level await) as it loads.
 const BrowserView = lazy(() => import('./BrowserView'));
 
-function useRoute(): [Route, (hash: string) => void] {
+function useRoute(): [Route, (hash: string) => void, (hash: string) => void] {
   const [route, setRoute] = useState(() => parseRoute(location.hash));
   useEffect(() => {
     const onHash = () => setRoute(parseRoute(location.hash));
     addEventListener('hashchange', onHash);
     return () => removeEventListener('hashchange', onHash);
   }, []);
-  return [route, (hash) => (location.hash = hash)];
+  return [
+    route,
+    (hash) => (location.hash = hash),
+    // Replaces the history entry and renders at once, so a reset in a layout effect shows before paint.
+    (hash) => {
+      location.replace(hash);
+      setRoute(parseRoute(hash));
+    },
+  ];
 }
 
 export function App() {
-  const [route, go] = useRoute();
+  const [route, go, replace] = useRoute();
   const [agents, setAgents] = useState<Agent[]>();
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [loadError, setLoadError] = useState<string>();
@@ -60,6 +69,7 @@ export function App() {
     api.agents().then(setAgents, () => undefined);
   }, []);
   useRefresh(reloadAgents);
+  const { holdSeen } = useFreshStart(agents, replace);
 
   const { reload: reloadTasks } = tasks;
   const onAnswered = useCallback(() => {
@@ -70,7 +80,7 @@ export function App() {
   // Seen on the server, by its clock: on open, when the chat is left (to cover what arrived while
   // it was open) and when a message arrives in it. Only while the page is visible.
   const visible = useVisible();
-  const openChat = visible && route.view === 'chat' ? current?.id : undefined;
+  const openChat = visible && !holdSeen && route.view === 'chat' ? current?.id : undefined;
   const openLastMessageAt = openChat ? current?.lastMessageAt : undefined;
   useEffect(() => {
     if (!openChat) return;

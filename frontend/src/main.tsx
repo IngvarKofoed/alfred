@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { markActive } from './freshStart';
 // Self-hosted: the app makes no third-party requests. Names, titles and big numbers only (--font-name).
 import '@fontsource/schibsted-grotesk/500.css';
 import '@fontsource/schibsted-grotesk/600.css';
@@ -18,7 +19,10 @@ createRoot(document.getElementById('root')!).render(
 if ('serviceWorker' in navigator && window.isSecureContext) {
   // A clicked notification asks the open window to show its agent.
   navigator.serviceWorker.addEventListener('message', (e) => {
-    if (e.data?.type === 'navigate') location.hash = new URL(e.data.url, location.origin).hash;
+    if (e.data?.type === 'navigate') {
+      markActive();
+      location.hash = new URL(e.data.url, location.origin).hash;
+    }
   });
   navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('Service worker registration failed', err));
 }

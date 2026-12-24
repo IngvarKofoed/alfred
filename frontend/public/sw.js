@@ -45,7 +45,12 @@ self.addEventListener('notificationclick', (event) => {
   const url = event.notification.data?.url || '/';
   event.waitUntil(
     windows().then(async ([client]) => {
-      if (!client) return self.clients.openWindow(url);
+      if (!client) {
+        // Marks the window as opened for a push, so the page doesn't reset it to the top agent.
+        const target = new URL(url, self.location.origin);
+        target.searchParams.set('push', '');
+        return self.clients.openWindow(target.href);
+      }
       // The page navigates itself (see main.tsx): client.navigate() would reload it, and
       // fails for windows this worker doesn't control.
       client.postMessage({ type: 'navigate', url });
