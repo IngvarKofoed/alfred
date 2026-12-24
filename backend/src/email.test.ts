@@ -333,6 +333,8 @@ describe('reading', () => {
     assert.match(two.notice!, /^2 of \d+ shown/);
 
     assert.match((await search({ folder: 'Junk' })).error!, /isn't one you may read/);
+    // IMAP's INBOX is case-insensitive: "Inbox" searches the ticked INBOX.
+    assert.equal((await search({ before: '2026-12-21', folder: 'Inbox' })).messages.length, 1);
     // Searching left everything as it was.
     assert.ok(!box(imapA, 'INBOX').messages[0]!.flags.includes('\\Seen'));
   });

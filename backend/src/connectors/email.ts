@@ -335,6 +335,12 @@ function initialConfig(resources: Resource[], previous?: unknown): EmailConfig {
 }
 
 const readable = (ctx: Ctx, path: string) => ctx.config.folders.some((f) => f.id === path && f.read);
+/**
+ * The ticked folder a folder name the model typed means: an exact match, or INBOX in any case,
+ * since IMAP treats INBOX as case-insensitive (RFC 3501 §5.1) and models write "Inbox".
+ */
+const readableFolder = (ctx: Ctx, path: string) =>
+  ctx.config.folders.find((f) => f.read && (f.id === path || (f.id.toUpperCase() === 'INBOX' && path.toUpperCase() === 'INBOX')))?.id;
 const organizable = (ctx: Ctx, path: string) => ctx.config.folders.some((f) => f.id === path && f.organize);
 
 // ---------------------------------------------------------------------------
@@ -911,8 +917,9 @@ function tools(ctx: Ctx): ToolSet {
       execute: async (input) => {
         let folders = ctx.config.folders.filter((f) => f.read).map((f) => f.id);
         if (input.folder !== undefined) {
-          if (!readable(ctx, input.folder)) return { error: `The folder "${input.folder}" isn't one you may read. Use email_folders.` };
-          folders = [input.folder];
+          const folder = readableFolder(ctx, input.folder);
+          if (!folder) return { error: `The folder "${input.folder}" isn't one you may read. Use email_folders.` };
+          folders = [folder];
         }
         const query: Record<string, unknown> = {};
         for (const k of ['from', 'to', 'subject', 'text'] as const) if (input[k]?.trim()) query[k] = input[k]!.trim();
