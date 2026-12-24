@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, modelName, type ProviderOption, type UsageCell, type UsageRange, type UsageResponse } from './api';
 import { money, tokens } from './format';
+import { Monogram } from './Monogram';
 import { useRefresh } from './refresh';
 
 const RANGES: { id: UsageRange; label: string }[] = [
@@ -81,6 +82,7 @@ export function Usage({ providers }: { providers: ProviderOption[] }) {
           {shown.agents.map((a) => (
             <article key={a.id} className="task">
               <div className="usage-head">
+                <Monogram agent={a} size="sm" />
                 <h3>
                   <a href={`#/a/${a.id}`}>{a.name}</a>
                   <small>{modelName(providers, a.provider, a.model)}</small>

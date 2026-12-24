@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Approval } from './api';
 import { ApprovalCard } from './ApprovalCard';
 import { dateTime } from './format';
+import { Monogram } from './Monogram';
 import { useRefresh } from './refresh';
 
 /** The inbox: what waits for a decision across all agents, and what was decided lately. */
@@ -43,6 +44,7 @@ export function Approvals({ onRefresh }: { /** For the badge. */ onRefresh: () =
       onDecided={() => void reload()}
       origin={
         <>
+          <Monogram agent={{ id: a.agentId, name: a.agentName }} size="sm" />
           <strong>{a.agentName}</strong>
           {a.origin.kind === 'chat' ? <a href={`#/a/${a.agentId}`}>in chat</a> : <span>task: {a.origin.taskTitle}</span>}
           <span>{dateTime(a.decidedAt ?? a.createdAt)}</span>

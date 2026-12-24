@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AgentSettings } from './AgentSettings';
 import { Approvals } from './Approvals';
+import { AgentHeader } from './AgentHeader';
 import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
-import { useBrowserState } from './browserState';
 import { Chat } from './Chat';
 import { EnableNotifications } from './EnableNotifications';
+import { ApprovalsIcon, BackIcon, ChevronIcon, UsageIcon } from './icons';
 import { Memory } from './Memory';
-import { levelLabel } from './ModelPicker';
+import { Monogram } from './Monogram';
 import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
 import { Usage } from './Usage';
@@ -123,33 +124,51 @@ export function App() {
     <div className={showMain ? 'layout show-main' : 'layout'}>
       <aside className="sidebar">
         <header>
-          <h1>
-            Alfred <small className="version">{__APP_VERSION__}</small>
-          </h1>
+          <div className="brand">
+            <img src="/icon.svg" alt="" width={34} height={34} />
+            <h1>
+              Alfred <small className="version">{__APP_VERSION__}</small>
+            </h1>
+          </div>
           <button className="primary" onClick={() => go('#/new')}>
             New agent
           </button>
         </header>
         <nav>
-          <a href="#/approvals" className={route.view === 'approvals' ? 'active approvals-link' : 'approvals-link'}>
-            Approvals
+          <a href="#/approvals" className="row" aria-current={route.view === 'approvals' ? 'page' : undefined}>
+            <span className="glyph">
+              <ApprovalsIcon />
+            </span>
+            <span className="row-text">
+              <strong>Approvals</strong>
+            </span>
             {pendingApprovals > 0 && (
-              <span className="count pending-count" aria-label={`${pendingApprovals} pending`}>
+              <span className="count hot" aria-label={`${pendingApprovals} pending`}>
                 {pendingApprovals}
               </span>
             )}
+            <ChevronIcon className="chev" />
           </a>
-          <a href="#/usage" className={route.view === 'usage' ? 'active usage-link' : 'usage-link'}>
-            Usage
+          <a href="#/usage" className="row" aria-current={route.view === 'usage' ? 'page' : undefined}>
+            <span className="glyph">
+              <UsageIcon />
+            </span>
+            <span className="row-text">
+              <strong>Usage</strong>
+            </span>
+            <ChevronIcon className="chev" />
           </a>
+          <div className="list-section">Agents</div>
           {agents.length === 0 && <p className="empty">No agents yet.</p>}
           {agents.map((a) => (
-            <a key={a.id} href={`#/a/${a.id}`} className={current?.id === a.id ? 'active' : undefined}>
-              <strong>{a.name}</strong>
-              {a.unread && a.id !== openChat && (
-                <span className="unread" role="img" aria-label="Unread messages" />
-              )}
-              <small>{modelName(providers, a.provider, a.model)}</small>
+            <a key={a.id} href={`#/a/${a.id}`} className="row" aria-current={current?.id === a.id ? 'page' : undefined}>
+              <Monogram agent={a} size="sm" />
+              <span className="row-text">
+                <strong>{a.name}</strong>
+                <small>{modelName(providers, a.provider, a.model)}</small>
+              </span>
+              {a.unread && a.id !== openChat && <span className="unread" role="img" aria-label="Unread messages" />}
+              <ChevronIcon className="chev" />
             </a>
           ))}
         </nav>
@@ -161,36 +180,21 @@ export function App() {
 
         {route.view === 'approvals' && (
           <>
-            <div className="main-header">
-              <a href="#/" className="back" aria-label="Back to agents">
-                ‹
-              </a>
-              <h2>Approvals</h2>
-            </div>
+            <PlainHeader title="Approvals" />
             <Approvals onRefresh={reloadAgents} />
           </>
         )}
 
         {route.view === 'usage' && (
           <>
-            <div className="main-header">
-              <a href="#/" className="back" aria-label="Back to agents">
-                ‹
-              </a>
-              <h2>Usage</h2>
-            </div>
+            <PlainHeader title="Usage" />
             <Usage providers={providers} />
           </>
         )}
 
         {route.view === 'new' && (
           <>
-            <div className="main-header">
-              <a href="#/" className="back" aria-label="Back to agents">
-                ‹
-              </a>
-              <h2>New agent</h2>
-            </div>
+            <PlainHeader title="New agent" />
             <AgentSettings
               providers={providers}
               onSaved={(a) => {
@@ -205,28 +209,15 @@ export function App() {
 
         {'id' in route && !current && <div className="center error">Agent not found.</div>}
 
-        {current && (
+        {current && 'id' in route && (
           <>
-            <div className="main-header">
-              <a href="#/" className="back" aria-label="Back to agents">
-                ‹
-              </a>
-              <h2>
-                {current.name}
-                {route.view === 'chat' && <ModelLabel agent={current} providers={providers} />}
-              </h2>
-              {route.view !== 'chat' && <a href={`#/a/${current.id}`}>Chat</a>}
-              <a href={`#/a/${current.id}/tasks`} aria-current={route.view === 'tasks' ? 'page' : undefined}>
-                Tasks{activeTasks ? <span className="count">{activeTasks}</span> : null}
-              </a>
-              <a href={`#/a/${current.id}/memory`} aria-current={route.view === 'memory' ? 'page' : undefined}>
-                Memory
-              </a>
-              <BrowserLink key={current.id} agentId={current.id} view={route.view} />
-              <a href={`#/a/${current.id}/settings`} aria-current={route.view === 'settings' ? 'page' : undefined}>
-                Settings
-              </a>
-            </div>
+            <AgentHeader
+              key={current.id}
+              agent={current}
+              providers={providers}
+              view={route.view}
+              activeTasks={activeTasks}
+            />
             {route.view === 'settings' ? (
               <AgentSettings
                 key={current.id}
@@ -271,34 +262,17 @@ export function App() {
   );
 }
 
-/** The header link to the Browser view, shown while the browser is on. */
-function BrowserLink({ agentId, view }: { agentId: string; view: Route['view'] }) {
-  const { state, refresh } = useBrowserState(agentId);
-  // It may have been turned on or off in Settings since.
-  useEffect(() => {
-    void refresh();
-  }, [view, refresh]);
-  if (!state?.enabled && view !== 'browser') return null;
+/** The header of a pane that isn't an agent's: back on the phone, then the title. */
+function PlainHeader({ title }: { title: string }) {
   return (
-    <a href={`#/a/${agentId}/browser`} aria-current={view === 'browser' ? 'page' : undefined}>
-      Browser
-    </a>
-  );
-}
-
-/** The active model and level, read-only; they're changed in Settings. */
-function ModelLabel({ agent, providers }: { agent: Agent; providers: ProviderOption[] }) {
-  const levels =
-    providers.find((p) => p.id === agent.provider)?.models.find((m) => m.id === agent.model)?.levels ?? [];
-  // The stored level falls back to default when the model doesn't offer it, as answers do.
-  const level = levelLabel(levels.includes(agent.level) ? agent.level : 'default');
-  const name = modelName(providers, agent.provider, agent.model);
-  const text = [name, level].filter(Boolean).join(' · ');
-  const description = `Model: ${[name, level].filter(Boolean).join(', ')}. Change in Settings`;
-  return (
-    <a className="model-label" href={`#/a/${agent.id}/settings`} title={description} aria-label={description}>
-      {text}
-    </a>
+    <header className="main-header">
+      <div className="hdr-row">
+        <a href="#/" className="back" aria-label="Back to agents">
+          <BackIcon />
+        </a>
+        <h2 className="page-title">{title}</h2>
+      </div>
+    </header>
   );
 }
 

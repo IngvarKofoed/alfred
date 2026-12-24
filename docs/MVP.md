@@ -106,7 +106,7 @@ Four screens, responsive for desktop and mobile:
 
 1. **Agent list:** all agents, with a button to create one.
 2. **Agent settings:** name, instructions, provider, model and level.
-3. **Chat:** the agent's conversation, with the active model and level shown in the header; they're changed in Settings.
+3. **Chat:** the agent's conversation. The active model and level show in the header of every agent view (Chat, Tasks, Memory, Browser, Settings) and are changed in Settings; an agent's views are reached by tabs on desktop and a view menu on the phone.
 4. **Usage:** tokens and cost per agent, split into chat and each task, over today, 7 or 30 days.
 
 ### Running it

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alfred — visual refresh mockup</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="mock-bar">
+    <strong>Mockup</strong>
+    <div class="mock-group" id="device-choice">
+      <span>Device:</span>
+      <button data-device="phone">iPhone 390px</button>
+      <button data-device="desktop">Desktop</button>
+    </div>
+    <span class="mock-note">Agent navigation: a menu on the phone (tap “Chat ▾”), tabs on desktop. Everything inside the device is clickable. Try a long agent name: “Lisbon trip planner and booking helper”.</span>
+  </div>
+  <div class="stage">
+    <div class="device phone" id="device">
+      <div class="statusbar"><span>9:41</span><span class="island"></span><span>●●●</span></div>
+      <div id="root"></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

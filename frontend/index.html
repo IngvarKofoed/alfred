@@ -3,21 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#16181d" />
+    <meta name="theme-color" content="#12161d" />
     <meta name="description" content="Your personal AI agents" />
     <meta name="color-scheme" content="dark" />
     <style>
       :root {
-        --bg: #16181d;
-        --panel: #1d2027;
-        --panel-2: #252932;
-        --border: #2f343e;
-        --text: #e6e8eb;
-        --muted: #8b919c;
-        --accent: #6ea8fe;
-        --accent-text: #0d1b2e;
-        --danger: #f2777a;
-        --user: #2b3546;
+        --bg: #12161d;
+        --panel: #191e27;
+        --panel-2: #222935;
+        --border: #2b3340;
+        --text: #ece7dc;
+        --muted: #8f97a4;
+        --accent: #d1ab55;
+        --accent-soft: rgb(209 171 85 / 0.14);
+        --accent-text: #1c1505;
+        --danger: #ef7d78;
+        --user: #232d3b;
       }
       html { background: var(--bg); color-scheme: dark; }
     </style>
@@ -29,9 +30,11 @@
         const narrow = matchMedia('(max-width: 720px)');
         const dark = matchMedia('(prefers-color-scheme: dark)');
         const update = () => {
-          // Mirrors parseRoute in App.tsx: anything that isn't new, a/<id>… or agents/<id>… is home.
+          // Mirrors parseRoute in App.tsx, and is a copy of isHomeRoute in src/themeColor.ts (keep the
+          // two in sync; its test covers the rule): anything that isn't new, approvals, usage,
+          // a/<id>… or agents/<id>… is home. Only home shows the sidebar, whose header is --panel.
           const [p0, p1] = location.hash.replace(/^#\/?/, '').split('/');
-          const home = !(p0 === 'new' || ((p0 === 'a' || p0 === 'agents') && p1));
+          const home = !(p0 === 'new' || p0 === 'approvals' || p0 === 'usage' || ((p0 === 'a' || p0 === 'agents') && p1));
           const v = narrow.matches && home ? '--panel' : '--bg';
           meta.content = getComputedStyle(document.documentElement).getPropertyValue(v).trim();
         };
