@@ -8,6 +8,7 @@ import { EnableNotifications } from './EnableNotifications';
 import { ApprovalsIcon, BackIcon, ChevronIcon, UsageIcon } from './icons';
 import { Memory } from './Memory';
 import { Monogram } from './Monogram';
+import { parseRoute, type Route } from './route';
 import { useRefresh } from './refresh';
 import { Tasks } from './Tasks';
 import { Usage } from './Usage';
@@ -16,22 +17,6 @@ import { markSeen, setBadge } from './unread';
 
 // Loaded on demand: noVNC is large and runs a codec probe (a top-level await) as it loads.
 const BrowserView = lazy(() => import('./BrowserView'));
-
-type Route = { view: 'home' } | { view: 'new' } | { view: 'approvals' } | { view: 'usage' } | { view: 'chat' | 'settings' | 'tasks' | 'memory' | 'browser'; id: string };
-
-function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, '').split('/');
-  if (parts[0] === 'new') return { view: 'new' };
-  if (parts[0] === 'approvals') return { view: 'approvals' };
-  if (parts[0] === 'usage') return { view: 'usage' };
-  // `agents/<id>` is the form in push links about a broken connection.
-  if ((parts[0] === 'a' || parts[0] === 'agents') && parts[1]) {
-    const sub = parts[2];
-    const view = sub === 'settings' || sub === 'tasks' || sub === 'memory' || sub === 'browser' ? sub : 'chat';
-    return { view, id: parts[1] };
-  }
-  return { view: 'home' };
-}
 
 function useRoute(): [Route, (hash: string) => void] {
   const [route, setRoute] = useState(() => parseRoute(location.hash));
@@ -236,6 +221,8 @@ export function App() {
             ) : route.view === 'tasks' ? (
               <Tasks
                 key={current.id}
+                agentId={current.id}
+                taskId={route.taskId}
                 list={tasks.list}
                 error={tasks.error}
                 model={providers.find((p) => p.id === current.provider)?.models.find((m) => m.id === current.model)}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnswerParts } from './AnswerParts';
 import {
   api,
@@ -13,9 +13,13 @@ import {
   type TaskRun,
 } from './api';
 import { dateTime, money } from './format';
-import { noTasksText } from './tasks';
+import { BackIcon, ChevronIcon, LockIcon } from './icons';
+import { noTasksText, taskActions } from './tasks';
 
 type Props = {
+  agentId: string;
+  /** Set on a task's page, `#/a/<agentId>/tasks/<taskId>`. */
+  taskId?: string;
   list?: TaskList;
   error?: string;
   /** The agent's current model, to say when it can't run tasks. */
@@ -32,24 +36,48 @@ const RUN_LABELS: Record<RunStatus, string> = {
   skipped_budget: 'skipped (budget)',
 };
 
-export function Tasks({ list, error, model, reload }: Props) {
+const LOCKED_REASON =
+  'Web search is off and page reads need your approval in its runs, because the task read private data (e.g. your calendar).';
+
+export function Tasks({ agentId, taskId, list, error, model, reload }: Props) {
+  const scroller = useRef<HTMLDivElement>(null);
   // A run waiting for approval can be decided elsewhere, so it is watched like a running one.
   const running = list?.tasks.some((t) => t.lastRun?.status === 'running' || t.lastRun?.status === 'awaiting_approval');
 
-  // Runs aren't streamed, so check more often while one is in progress.
+  // Runs aren't streamed, so check more often while one is in progress. Covers the list and a task's page.
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => void reload(), 5000);
     return () => clearInterval(timer);
   }, [running, reload]);
 
+  // Opening a task, and going back to the list, both start at the top.
+  useLayoutEffect(() => {
+    scroller.current?.scrollTo(0, 0);
+  }, [taskId]);
+
   if (!list) return error ? <div className="center error">{error}</div> : <div className="center">Loading…</div>;
+
+  if (taskId) {
+    return (
+      <div className="tasks task-page" ref={scroller}>
+        <TaskPage
+          key={taskId}
+          agentId={agentId}
+          task={list.tasks.find((t) => t.id === taskId)}
+          error={error}
+          model={model}
+          reload={reload}
+        />
+      </div>
+    );
+  }
 
   const current = list.tasks.filter((t) => t.status === 'active' || t.status === 'paused');
   const finished = list.tasks.filter((t) => t.status !== 'active' && t.status !== 'paused');
 
   return (
-    <div className="tasks">
+    <div className="tasks" ref={scroller}>
       <div className="tasks-cost">
         <span>
           Tasks today: {money(list.taskCostToday)} of {money(list.dailyBudgetUsd)}
@@ -61,7 +89,7 @@ export function Tasks({ list, error, model, reload }: Props) {
 
       {current.length === 0 && <p className="empty">No active tasks. Ask the agent in the chat to set one up.</p>}
       {current.map((t) => (
-        <TaskCard key={t.id} task={t} reload={reload} />
+        <TaskCard key={t.id} agentId={agentId} task={t} />
       ))}
 
       {finished.length > 0 && (
@@ -69,7 +97,7 @@ export function Tasks({ list, error, model, reload }: Props) {
           <summary>Finished ({finished.length})</summary>
           <div className="finished-list">
             {finished.map((t) => (
-              <TaskCard key={t.id} task={t} reload={reload} />
+              <TaskCard key={t.id} agentId={agentId} task={t} />
             ))}
           </div>
         </details>
@@ -78,55 +106,39 @@ export function Tasks({ list, error, model, reload }: Props) {
   );
 }
 
-function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> }) {
-  const [open, setOpen] = useState(false);
-  const [details, setDetails] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-
-  const current = task.status === 'active' || task.status === 'paused';
-  const last = task.lastRun;
-  const running = last?.status === 'running';
-  const waiting = last?.status === 'awaiting_approval';
-  const canRun = current || (task.status === 'failed' && task.schedule.type === 'once');
-
-  const act = async (action: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await action();
-    } catch (err) {
-      const conflict = err instanceof ApiError && err.status === 409;
-      setError(
-        conflict
-          ? (err.detail ?? "Can't do that right now: the task is busy or has changed. Try again shortly.")
-          : (err as Error).message,
-      );
-    }
-    await reload();
-    setBusy(false);
-  };
-
+/** One task in the list: a link to its page, with no buttons. */
+function TaskCard({ agentId, task }: { agentId: string; task: Task }) {
   return (
-    <section className="task">
-      <div className="task-head">
-        <h3>{task.title}</h3>
-        {task.privateNotes && (
-          <span
-            className="badge badge-locked"
-            title="Web search is off and page reads need your approval in its runs, because the task read private data (e.g. your calendar)."
-          >
-            Locked down — read private data
-          </span>
-        )}
-        <span className={`badge badge-${running ? 'running' : task.status}`}>{running ? 'running' : task.status}</span>
+    <a className="task" href={`#/a/${agentId}/tasks/${task.id}`}>
+      <div className="task-main">
+        <TaskSummary task={task} />
       </div>
-      {task.privateNotes && (
-        <p className="task-locked">
-          This task read private data, so its runs start with web search off and page reads needing your approval. Unlock
-          it once you've checked its instructions and notes; its runs then start with a fresh history.
-        </p>
-      )}
+      <ChevronIcon className="chev" />
+    </a>
+  );
+}
+
+/**
+ * The title, badges, info lines and run error, on the card and the task page. A link can't hold
+ * another link, so "Waiting for approval" is a link only on the page (`linkApproval`).
+ */
+function TaskSummary({ task, linkApproval = false, page = false }: { task: Task; linkApproval?: boolean; page?: boolean }) {
+  const { running, waiting } = taskActions(task);
+  const last = task.lastRun;
+  return (
+    <>
+      <div className="task-head">
+        {page ? <h2>{task.title}</h2> : <h3>{task.title}</h3>}
+        <div className="task-badges">
+          {task.privateNotes && (
+            <span className="badge badge-locked" title={LOCKED_REASON}>
+              <LockIcon size={11} />
+              Locked down
+            </span>
+          )}
+          <span className={`badge badge-${running ? 'running' : task.status}`}>{running ? 'running' : task.status}</span>
+        </div>
+      </div>
       <div className="task-info">
         <span>{task.scheduleText}</span>
         {task.status === 'active' && task.nextRunAt && (
@@ -134,7 +146,11 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
         )}
         <span title={last ? dateTime(last.startedAt) : undefined}>
           {waiting ? (
-            <a href="#/approvals">Waiting for approval</a>
+            linkApproval ? (
+              <a href="#/approvals">Waiting for approval</a>
+            ) : (
+              <span className="waiting">Waiting for approval</span>
+            )
           ) : last ? (
             `Last run ${RUN_LABELS[last.status]}, ${relative(last.startedAt, true)}`
           ) : (
@@ -143,74 +159,177 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
         </span>
       </div>
       {task.status === 'failed' && last?.error && <p className="error">{last.error}</p>}
+    </>
+  );
+}
+
+/** One task's own page: everyday actions on top, Runs | Details, and the hard-to-undo ones in Manage. */
+function TaskPage({
+  agentId,
+  task,
+  error,
+  model,
+  reload,
+}: {
+  agentId: string;
+  task?: Task;
+  error?: string;
+  model?: ModelOption;
+  reload: () => Promise<void>;
+}) {
+  const [panel, setPanel] = useState<'runs' | 'details'>('runs');
+  const [busy, setBusy] = useState(false);
+  // Shown next to the control that failed: under Run now and Pause, or inside Manage.
+  const [actError, setActError] = useState<{ at: 'top' | 'manage'; text: string }>();
+  const listHref = `#/a/${agentId}/tasks`;
+
+  const back = (
+    <a href={listHref} className="crumb">
+      <BackIcon size={18} />
+      Tasks
+    </a>
+  );
+
+  if (!task) {
+    return (
+      <>
+        {back}
+        {error && <p className="error">{error}</p>}
+        <p className="empty">This task no longer exists.</p>
+      </>
+    );
+  }
+
+  const actions = taskActions(task);
+
+  const act = async (at: 'top' | 'manage', action: () => Promise<unknown>, done?: () => void) => {
+    setBusy(true);
+    setActError(undefined);
+    try {
+      await action();
+      done?.();
+    } catch (err) {
+      const conflict = err instanceof ApiError && err.status === 409;
+      setActError({
+        at,
+        text: conflict
+          ? (err.detail ?? "Can't do that right now: the task is busy or has changed. Try again shortly.")
+          : (err as Error).message,
+      });
+    }
+    await reload();
+    setBusy(false);
+  };
+
+  return (
+    <>
+      {back}
       {error && <p className="error">{error}</p>}
 
-      <div className="task-actions">
-        <button type="button" aria-expanded={details} onClick={() => setDetails(!details)}>
-          {details ? 'Hide details' : 'Show details'}
-        </button>
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Hide runs' : 'Show runs'}
-        </button>
-        {current && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => act(() => api.setTaskStatus(task.id, task.status === 'paused' ? 'active' : 'paused'))}
-          >
-            {task.status === 'paused' ? 'Resume' : 'Pause'}
-          </button>
-        )}
-        {canRun && (
-          <button type="button" disabled={busy || running || waiting} onClick={() => act(() => api.runTask(task.id))}>
-            Run now
-          </button>
-        )}
-        {current && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              if (confirm(`Cancel the task "${task.title}"? Only the agent can start it again.`)) {
-                void act(() => api.setTaskStatus(task.id, 'cancelled'));
-              }
-            }}
-          >
-            Cancel
-          </button>
-        )}
-        {task.privateNotes && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              if (
-                confirm(
-                  `Unlock "${task.title}"? Check its instructions and notes first: its runs will have web access again, and they won't see earlier runs.`,
-                )
-              ) {
-                void act(() => api.unlockTask(task.id));
-              }
-            }}
-          >
-            Unlock
-          </button>
-        )}
-        <button
-          type="button"
-          className="danger"
-          disabled={busy}
-          onClick={() => {
-            if (confirm(`Delete the task "${task.title}" and its run history?`)) void act(() => api.deleteTask(task.id));
-          }}
-        >
-          Delete
-        </button>
+      <div className="task-page-head">
+        <TaskSummary task={task} linkApproval page />
       </div>
 
-      {details && <Details task={task} />}
-      {open && <Runs task={task} reload={reload} />}
-    </section>
+      {task.privateNotes && (
+        <p className="task-locked">
+          This task read private data, so its runs start with web search off and page reads needing your approval. Unlock
+          it once you've checked its instructions and notes; its runs then start with a fresh history.
+        </p>
+      )}
+
+      {(actions.canRun || actions.canPause) && (
+        <div className="task-now">
+          {actions.canRun && (
+            <button
+              type="button"
+              disabled={busy || actions.runDisabled}
+              onClick={() => act('top', () => api.runTask(task.id))}
+            >
+              Run now
+            </button>
+          )}
+          {actions.canPause && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => act('top', () => api.setTaskStatus(task.id, task.status === 'paused' ? 'active' : 'paused'))}
+            >
+              {task.status === 'paused' ? 'Resume' : 'Pause'}
+            </button>
+          )}
+        </div>
+      )}
+      {actError?.at === 'top' && <p className="error">{actError.text}</p>}
+      {model?.tasks && !model.tasks.ok && <p className="notice">{noTasksText(model.tasks.reason)}</p>}
+
+      <div className="task-section">
+        <div className="range task-switch" role="tablist">
+          <button type="button" role="tab" aria-selected={panel === 'runs'} onClick={() => setPanel('runs')}>
+            Runs
+          </button>
+          <button type="button" role="tab" aria-selected={panel === 'details'} onClick={() => setPanel('details')}>
+            Details
+          </button>
+        </div>
+        {panel === 'runs' ? <Runs task={task} reload={reload} /> : <Details task={task} />}
+      </div>
+
+      <div className="manage">
+        <h3 className="manage-title">Manage</h3>
+        <div className="manage-list">
+          {actions.canUnlock && (
+            <button
+              type="button"
+              className="manage-item"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  confirm(
+                    `Unlock "${task.title}"? Check its instructions and notes first: its runs will have web access again, and they won't see earlier runs.`,
+                  )
+                ) {
+                  void act('manage', () => api.unlockTask(task.id));
+                }
+              }}
+            >
+              <strong>Unlock</strong>
+              <small>Runs get web access back and start with a fresh history.</small>
+            </button>
+          )}
+          {actions.canCancel && (
+            <button
+              type="button"
+              className="manage-item"
+              disabled={busy}
+              onClick={() => {
+                if (confirm(`Cancel the task "${task.title}"? Only the agent can start it again.`)) {
+                  void act('manage', () => api.setTaskStatus(task.id, 'cancelled'));
+                }
+              }}
+            >
+              <strong>Cancel task</strong>
+              <small>No more runs. Only the agent can start it again.</small>
+            </button>
+          )}
+          <button
+            type="button"
+            className="manage-item manage-danger"
+            disabled={busy}
+            onClick={() => {
+              if (confirm(`Delete the task "${task.title}" and its run history?`)) {
+                // Replace, so Back doesn't return to the deleted task, and before the reload, so the
+                // page never shows "This task no longer exists."
+                void act('manage', () => api.deleteTask(task.id), () => location.replace(listHref));
+              }
+            }}
+          >
+            <strong>Delete task</strong>
+            <small>Removes the task and its run history.</small>
+          </button>
+          {actError?.at === 'manage' && <p className="error manage-error">{actError.text}</p>}
+        </div>
+      </div>
+    </>
   );
 }
 
