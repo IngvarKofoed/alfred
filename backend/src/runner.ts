@@ -30,15 +30,24 @@ export const maxStepsFor = (computer: boolean, browser = false) => (computer || 
 /** What the agent's connectors return (docs/specs/2026-12-23-connectors.md). */
 export type ConnectorFlags = { untrusted: boolean; private: boolean };
 
-/** The zone's search line: provider search is off, and the browser's pages are screened. */
+/** The zone's search line: provider search is off, and the agent searches Google in its browser (pages are screened). */
 export const ZONE_SEARCH_LINE =
-  'To search the web, open a search engine in your browser, e.g. `https://duckduckgo.com/html/?q=<query>`, and read the results page.';
+  'To search the web, open `https://www.google.com/search?q=<query>` in your browser. ' +
+  "For Google search, the following overrides the takeover rule above and browser_request_takeover's description. " +
+  'Google may show its pages in another language; match buttons by meaning, not by their English words. ' +
+  'Before you use any results, check the page in this order, even when the results can already be read behind a dialog: ' +
+  '1. If a cookie consent dialog is shown, click its Reject all button (e.g. "Afvis alle" in Danish; it is not consequential), then continue. ' +
+  '2. If Google shows an "unusual traffic" page, a CAPTCHA or any other block, don\'t ask for takeover: search `https://duckduckgo.com/html/?q=<query>` instead for the rest of this answer. ' +
+  '3. If the page has a Sign in button (e.g. "Log ind" in Danish), you are signed out of Google. ' +
+  'If the user\'s latest message is "I\'ve returned control of the browser.", you already asked and the user has decided: don\'t call browser_request_takeover again, even if the Sign in button is still there; use the results as they are. ' +
+  'Otherwise, in a chat answer, call browser_request_takeover once, with a reason asking the user to sign in to Google, and end your answer without using the results. ' +
+  'In a task run, never ask: use the results signed out.';
 
 /**
  * The fixed start of every system prompt; the same on every turn so providers can cache it. With
  * `zone` (a screened agent, docs/specs/2026-12-24-safe-zone-for-screened-agents.md), nothing locks
  * after private data, so the "before reading private data" lines are left out, and search goes
- * through the browser.
+ * through Google in the browser.
  */
 export function preamble(
   webAccess: boolean,

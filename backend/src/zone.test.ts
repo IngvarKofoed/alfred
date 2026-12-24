@@ -633,7 +633,11 @@ describe('the preamble', () => {
     const agent = { webAccess: true, instructions: 'Be brief.' };
     const text = systemPrompt(agent, undefined, { untrusted: true, private: true }, true, true, true);
     assert.ok(text.includes(ZONE_SEARCH_LINE));
-    assert.match(ZONE_SEARCH_LINE, /duckduckgo/i);
+    assert.match(ZONE_SEARCH_LINE, /google\.com\/search\?q=/);
+    assert.ok(ZONE_SEARCH_LINE.includes('duckduckgo.com/html'));
+    assert.ok(ZONE_SEARCH_LINE.includes('browser_request_takeover'));
+    assert.doesNotMatch(ZONE_SEARCH_LINE, /hl=/);
+    assert.ok(ZONE_SEARCH_LINE.includes(`"${chat.RETURNED_CONTROL_TEXT}"`), 'quotes the exact returned-control message');
     for (const line of BEFORE) assert.ok(!text.includes(line), line);
     assert.ok(!text.includes('before reading private data'));
     assert.match(text, /untrusted data/, 'the general untrusted-data line stays');

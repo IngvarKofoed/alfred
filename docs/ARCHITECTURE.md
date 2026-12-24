@@ -156,6 +156,7 @@ A **connector** links one agent to one outside service ([connectors spec](specs/
 ### Credentials and accounts
 
 - Wherever possible, agents use **dedicated accounts** or limited sessions, not the owner's primary logins.
+- Exception, knowingly: the owner may sign screened agents' browsers in to their primary Google account for search (the zone's search line uses google.com and falls back to DuckDuckGo on a block). The same cookies also open Gmail, Drive and account settings, with only screening and declared-consequential clicks in front of them ([spec](specs/2026-12-24-search-with-google-in-the-agent-s-browse.md)).
 - Agents never see passwords. Logging in is done by the user through browser takeover. Sessions then persist in the browser profile.
 - Account access is configured per agent: which sites and services it is expected to use. This also feeds the optional outbound allowlist.
 
