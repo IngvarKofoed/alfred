@@ -6,7 +6,9 @@
  */
 
 export type LeaseHolder = 'none' | 'agent' | 'user';
-export type LeaseState = { holder: LeaseHolder; since: string | null; expiresAt: string | null };
+export type EndReason = 'idle' | 'left';
+/** `ended`: why the user's lease last ended by itself, until the next Take Control. */
+export type LeaseState = { holder: LeaseHolder; since: string | null; expiresAt: string | null; ended: { reason: EndReason; at: string } | null };
 export type TakeoverSource = 'chat' | 'task';
 
 export const USER_HAS_CONTROL = 'The user has control of the browser. Tell them, or ask them to finish and return control; don\'t retry until then.';
@@ -45,6 +47,11 @@ type Entry = {
   noteMs: number | null;
   /** Called when the user gains or loses the lease (the VNC proxy closes its socket). */
   listeners: Set<() => void>;
+  /** Open Browser views (VNC sockets): while none is open, the user's lease ends after leaveGraceMs. */
+  viewers: number;
+  leaveTimer?: NodeJS.Timeout;
+  /** Why the user's lease last ended by itself; cleared by Take Control, Return Control and reset. */
+  ended: { reason: EndReason; at: number } | null;
 };
 
 export type LeaseOptions = {
@@ -52,18 +59,22 @@ export type LeaseOptions = {
   idleMs?: number;
   /** Take Control waits this long for the agent's current call (default 60 s). */
   takeWaitMs?: number;
+  /** Control returns this long after the last Browser view closed (default 30 s). */
+  leaveGraceMs?: number;
   now?: () => number;
 };
 
 /**
  * Called when the user's lease ends: `requested` is the open takeover request's source, if any;
- * `timedOut` when it ended by inactivity.
+ * `reason` is `returned` (Return Control), `idle` (inactivity) or `left` (no Browser view open for
+ * leaveGraceMs).
  */
-export type ReturnHook = (agentId: string, info: { requested: TakeoverSource | null; timedOut: boolean; ms: number }) => void;
+export type ReturnHook = (agentId: string, info: { requested: TakeoverSource | null; reason: 'returned' | EndReason; ms: number }) => void;
 
 export function createLeases(opts: LeaseOptions = {}) {
   const idleMs = opts.idleMs ?? 10 * 60_000;
   const takeWaitMs = opts.takeWaitMs ?? 60_000;
+  const leaveGraceMs = opts.leaveGraceMs ?? 30_000;
   const now = opts.now ?? Date.now;
   const entries = new Map<string, Entry>();
   let onReturn: ReturnHook | undefined;
@@ -71,7 +82,7 @@ export function createLeases(opts: LeaseOptions = {}) {
   function entry(agentId: string): Entry {
     let e = entries.get(agentId);
     if (!e) {
-      e = { holder: 'none', since: null, active: false, agentWaiters: [], userWaiters: [], userSince: 0, lastActivity: 0, takeover: null, noteMs: null, listeners: new Set() };
+      e = { holder: 'none', since: null, active: false, agentWaiters: [], userWaiters: [], userSince: 0, lastActivity: 0, takeover: null, noteMs: null, listeners: new Set(), viewers: 0, ended: null };
       entries.set(agentId, e);
     }
     return e;
@@ -89,8 +100,14 @@ export function createLeases(opts: LeaseOptions = {}) {
 
   function arm(agentId: string, e: Entry) {
     clearTimeout(e.timer);
-    e.timer = setTimeout(() => giveBack(agentId, true), Math.max(0, e.lastActivity + idleMs - now()));
+    e.timer = setTimeout(() => giveBack(agentId, 'idle'), Math.max(0, e.lastActivity + idleMs - now()));
     e.timer.unref?.();
+  }
+
+  function armLeave(agentId: string, e: Entry) {
+    clearTimeout(e.leaveTimer);
+    e.leaveTimer = setTimeout(() => giveBack(agentId, 'left'), leaveGraceMs);
+    e.leaveTimer.unref?.();
   }
 
   function grantUser(agentId: string, e: Entry) {
@@ -98,7 +115,10 @@ export function createLeases(opts: LeaseOptions = {}) {
     e.since = now();
     e.userSince = e.since;
     e.lastActivity = e.since;
+    e.ended = null;
     arm(agentId, e);
+    // Taken with no Browser view connected (between reconnects, or the tab died during the take).
+    if (e.viewers === 0) armLeave(agentId, e);
     // Calls queued behind the agent's last one don't run now.
     for (const w of e.agentWaiters.splice(0)) w.reject(new UserHasControl());
     for (const w of e.userWaiters.splice(0)) w.resolve();
@@ -122,11 +142,14 @@ export function createLeases(opts: LeaseOptions = {}) {
   }
 
   /** Ends the user's lease. Returns whether the user held it. */
-  function giveBack(agentId: string, timedOut: boolean): boolean {
+  function giveBack(agentId: string, reason: 'returned' | EndReason): boolean {
     const e = entries.get(agentId);
     if (!e || e.holder !== 'user') return false;
     clearTimeout(e.timer);
     e.timer = undefined;
+    clearTimeout(e.leaveTimer);
+    e.leaveTimer = undefined;
+    e.ended = reason === 'returned' ? null : { reason, at: now() };
     e.holder = 'none';
     e.since = now();
     const ms = now() - e.userSince;
@@ -134,7 +157,7 @@ export function createLeases(opts: LeaseOptions = {}) {
     const requested = e.takeover;
     e.takeover = null;
     fire(e);
-    onReturn?.(agentId, { requested, timedOut, ms });
+    onReturn?.(agentId, { requested, reason, ms });
     return true;
   }
 
@@ -145,11 +168,12 @@ export function createLeases(opts: LeaseOptions = {}) {
 
     state(agentId: string): LeaseState {
       const e = entries.get(agentId);
-      if (!e) return { holder: 'none', since: null, expiresAt: null };
+      if (!e) return { holder: 'none', since: null, expiresAt: null, ended: null };
       return {
         holder: e.holder,
         since: e.since === null ? null : new Date(e.since).toISOString(),
         expiresAt: e.holder === 'user' ? new Date(e.lastActivity + idleMs).toISOString() : null,
+        ended: e.ended && { reason: e.ended.reason, at: new Date(e.ended.at).toISOString() },
       };
     },
 
@@ -216,7 +240,7 @@ export function createLeases(opts: LeaseOptions = {}) {
 
     /** Return Control. Returns whether the user held the lease. */
     giveBack(agentId: string): boolean {
-      return giveBack(agentId, false);
+      return giveBack(agentId, 'returned');
     },
 
     /** The user's pointer or key input: restarts the inactivity timeout. */
@@ -236,6 +260,25 @@ export function createLeases(opts: LeaseOptions = {}) {
       return ms;
     },
 
+    /**
+     * A Browser view is connected (one VNC socket); call the returned function (idempotent) when it
+     * disconnects. When the last one closes while the user holds the lease, it ends after
+     * leaveGraceMs unless a view connects again.
+     */
+    present(agentId: string): () => void {
+      const e = entry(agentId);
+      e.viewers++;
+      clearTimeout(e.leaveTimer);
+      e.leaveTimer = undefined;
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        e.viewers--;
+        if (e.viewers === 0 && e.holder === 'user') armLeave(agentId, e);
+      };
+    },
+
     /** Calls cb whenever the user gains or loses the lease. Returns the unsubscribe. */
     onUserChange(agentId: string, cb: () => void): () => void {
       const e = entry(agentId);
@@ -252,6 +295,9 @@ export function createLeases(opts: LeaseOptions = {}) {
       if (!e) return;
       clearTimeout(e.timer);
       e.timer = undefined;
+      clearTimeout(e.leaveTimer);
+      e.leaveTimer = undefined;
+      e.ended = null;
       const hadUser = e.holder === 'user';
       if (hadUser) {
         e.holder = 'none';
@@ -266,7 +312,7 @@ export function createLeases(opts: LeaseOptions = {}) {
     forget(agentId: string): void {
       this.reset(agentId);
       const e = entries.get(agentId);
-      if (e && !e.active && !e.listeners.size) entries.delete(agentId);
+      if (e && !e.active && !e.listeners.size && e.viewers === 0) entries.delete(agentId);
     },
   };
 }

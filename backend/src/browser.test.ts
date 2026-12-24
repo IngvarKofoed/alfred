@@ -53,7 +53,7 @@ const bmgr = await import('./browser/manager.js');
 const lease = await import('./browser/lease.js');
 const btools = await import('./browser/tools.js');
 const names = await import('./browser/names.js');
-const { browserRoutes, VNC_CLOSE } = await import('./browser/routes.js');
+const { browserRoutes, VNC_CLOSE, vncPing } = await import('./browser/routes.js');
 const sc = await import('./screener.js');
 const { splitNotes } = await import('./notes.js');
 const { screenings } = await import('./db/schema.js');
@@ -495,7 +495,7 @@ describe('manager', () => {
     failConnects = 2;
     const s = await bmgr.browsers.current.act(agent.id, 'enable');
     assert.equal(s.status, 'creating');
-    assert.deepEqual(s.lease, { holder: 'none', since: null, expiresAt: null });
+    assert.deepEqual(s.lease, { holder: 'none', since: null, expiresAt: null, ended: null });
     assert.equal(s.takeoverRequested, false);
     await bmgr.browsers.current.settled(agent.id);
     const state = await bmgr.browsers.current.state(agent.id);
@@ -699,10 +699,11 @@ describe('lease', () => {
     assert.equal(l.state(id).holder, 'none');
   });
 
-  test('inactivity returns control by itself; activity pushes the deadline', async () => {
-    const l = lease.createLeases({ idleMs: 60 });
-    const returned: { timedOut: boolean }[] = [];
-    l.setReturnHook((_id, info) => returned.push({ timedOut: info.timedOut }));
+  test('inactivity returns control by itself while the view stays open; activity pushes the deadline', async () => {
+    const l = lease.createLeases({ idleMs: 60, leaveGraceMs: 20 });
+    const returned: { reason: string }[] = [];
+    l.setReturnHook((_id, info) => returned.push({ reason: info.reason }));
+    l.present(id);
     await l.take(id);
     const first = l.state(id).expiresAt!;
     await new Promise((r) => setTimeout(r, 30));
@@ -711,7 +712,95 @@ describe('lease', () => {
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(l.state(id).holder, 'user');
     await until(() => l.state(id).holder === 'none', 'the timeout');
-    assert.deepEqual(returned, [{ timedOut: true }]);
+    assert.deepEqual(returned, [{ reason: 'idle' }]);
+    assert.equal(l.state(id).ended?.reason, 'idle');
+  });
+
+  test('leaving: the last view closing returns control after the grace, with reason "left"', async () => {
+    const l = lease.createLeases({ leaveGraceMs: 40 });
+    const returned: { requested: string | null; reason: string; ms: number }[] = [];
+    l.setReturnHook((_id, info) => returned.push(info));
+    const gone = l.present(id);
+    l.requestTakeover(id, 'chat');
+    await l.take(id);
+    gone();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(l.state(id).holder, 'user');
+    await until(() => l.state(id).holder === 'none', 'the grace');
+    assert.equal(returned.length, 1);
+    assert.equal(returned[0]!.requested, 'chat');
+    assert.equal(returned[0]!.reason, 'left');
+    assert.equal(l.takeoverRequested(id), false);
+    assert.equal(l.takeNote(id), returned[0]!.ms);
+    const ended = l.state(id).ended!;
+    assert.equal(ended.reason, 'left');
+    assert.ok(!Number.isNaN(Date.parse(ended.at)));
+  });
+
+  test('coming back within the grace keeps control', async () => {
+    const l = lease.createLeases({ leaveGraceMs: 40 });
+    let calls = 0;
+    l.setReturnHook(() => calls++);
+    const first = l.present(id);
+    await l.take(id);
+    first();
+    await new Promise((r) => setTimeout(r, 15));
+    l.present(id);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(l.state(id).holder, 'user');
+    assert.equal(calls, 0);
+  });
+
+  test('release functions are idempotent; with two views, closing one doesn\'t start the grace', async () => {
+    const l = lease.createLeases({ leaveGraceMs: 30 });
+    const a = l.present(id);
+    const b = l.present(id);
+    await l.take(id);
+    a();
+    a();
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(l.state(id).holder, 'user');
+    b();
+    await until(() => l.state(id).holder === 'none', 'the grace');
+  });
+
+  test('Take Control with no view connected arms the grace; with one connected it doesn\'t', async () => {
+    const l = lease.createLeases({ leaveGraceMs: 30 });
+    await l.take(id);
+    await until(() => l.state(id).holder === 'none', 'the grace');
+    assert.equal(l.state(id).ended?.reason, 'left');
+    l.present(id);
+    await l.take(id);
+    assert.equal(l.state(id).ended, null);
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(l.state(id).holder, 'user');
+  });
+
+  test('Return Control reports "returned" and leaves ended null; reset clears ended and the grace; forget keeps a viewed entry', async () => {
+    const l = lease.createLeases({ leaveGraceMs: 30 });
+    const reasons: string[] = [];
+    l.setReturnHook((_id, info) => reasons.push(info.reason));
+    await l.take(id);
+    await until(() => l.state(id).holder === 'none', 'the grace');
+    await l.take(id);
+    assert.equal(l.state(id).ended, null);
+    l.giveBack(id);
+    assert.equal(l.state(id).ended, null);
+    assert.deepEqual(reasons, ['left', 'returned']);
+
+    await l.take(id);
+    l.reset(id);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(reasons, ['left', 'returned']);
+    assert.equal(l.state(id).ended, null);
+
+    const view = l.present(id);
+    l.forget(id);
+    await l.take(id);
+    view();
+    // Same entry: the release still counts down the viewer the grace is armed from.
+    await until(() => l.state(id).holder === 'none', 'the grace after forget');
+    assert.deepEqual(reasons, ['left', 'returned', 'left']);
   });
 
   test('listeners hear only the user gaining or losing the lease, not none ↔ agent', async () => {
@@ -1055,8 +1144,8 @@ describe('takeover request', () => {
   test('a chat answer asks once with a push; Return Control posts the message and the agent carries on', async () => {
     const agent = await withBrowser();
     const l = lease.leases.current;
-    l.setReturnHook((agentId, { requested, timedOut }) => {
-      if (requested !== 'chat' || timedOut) return;
+    l.setReturnHook((agentId, { requested, reason }) => {
+      if (requested !== 'chat' || reason !== 'returned') return;
       void chat.postUserMessage(agentId, chat.RETURNED_CONTROL_TEXT);
     });
     queue = [
@@ -1086,8 +1175,8 @@ describe('takeover request', () => {
     const agent = await withBrowser();
     const l = lease.leases.current;
     const posted: string[] = [];
-    l.setReturnHook((agentId, { requested, timedOut }) => {
-      if (requested === 'chat' && !timedOut) posted.push(agentId);
+    l.setReturnHook((agentId, { requested, reason }) => {
+      if (requested === 'chat' && reason === 'returned') posted.push(agentId);
     });
     await l.take(agent.id);
     l.giveBack(agent.id);
@@ -1107,6 +1196,27 @@ describe('takeover request', () => {
     l.giveBack(agent.id);
     assert.deepEqual(posted, []);
     await scheduler.stop();
+  });
+
+  test('a chat-requested takeover that ends by leaving the view posts nothing and drops the request', async () => {
+    const agent = await withBrowser();
+    lease.setLeases(lease.createLeases({ leaveGraceMs: 30 }));
+    const l = lease.leases.current;
+    const reasons: string[] = [];
+    l.setReturnHook((agentId, { requested, reason }) => {
+      reasons.push(reason);
+      if (requested !== 'chat' || reason !== 'returned') return;
+      void chat.postUserMessage(agentId, chat.RETURNED_CONTROL_TEXT);
+    });
+    l.requestTakeover(agent.id, 'chat');
+    const view = l.present(agent.id);
+    await l.take(agent.id);
+    view();
+    await until(() => l.state(agent.id).holder === 'none', 'the grace');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(reasons, ['left']);
+    assert.equal((await bmgr.browsers.current.state(agent.id)).takeoverRequested, false);
+    assert.equal((await db.select().from(messages).where(eq(messages.agentId, agent.id))).length, 0);
   });
 });
 
@@ -1136,7 +1246,7 @@ describe('routes', () => {
       enabled: false,
       status: 'off',
       error: null,
-      lease: { holder: 'none', since: null, expiresAt: null },
+      lease: { holder: 'none', since: null, expiresAt: null, ended: null },
       takeoverRequested: false,
     });
     const notRunning = await post(`/api/agents/${agent.id}/browser/lease`, { take: true });
@@ -1172,9 +1282,9 @@ describe('routes', () => {
   });
 
   type Opened = { ws: import('ws').WebSocket; messages: string[]; closed: Promise<{ code: number; reason: string }> };
-  const openVnc = (agentId: string, headers: Record<string, string> = {}): Promise<Opened> =>
+  const openVnc = (agentId: string, headers: Record<string, string> = {}, autoPong = true): Promise<Opened> =>
     new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://${base}/api/agents/${agentId}/browser/vnc`, { headers });
+      const ws = new WebSocket(`ws://${base}/api/agents/${agentId}/browser/vnc`, { headers, autoPong });
       const messages: string[] = [];
       const closed = new Promise<{ code: number; reason: string }>((r) => ws.on('close', (code, reason) => r({ code, reason: String(reason) })));
       ws.on('message', (d) => messages.push(String(d)));
@@ -1221,5 +1331,74 @@ describe('routes', () => {
     await bmgr.browsers.current.act(agent.id, 'disable');
     const b = await openVnc(agent.id);
     assert.equal((await b.closed).code, VNC_CLOSE.notRunning);
+  });
+
+  test('VNC: an open socket is the user being there; reconnecting after 4000 keeps control, closing the last returns it', async () => {
+    const agent = await withBrowser();
+    lease.setLeases(lease.createLeases({ leaveGraceMs: 80 }));
+    const l = lease.leases.current;
+    const v = await openVnc(agent.id);
+    await until(() => v.messages.length > 0, 'the RFB greeting');
+    await l.take(agent.id);
+    assert.equal((await v.closed).code, VNC_CLOSE.leaseChanged);
+    const c = await openVnc(agent.id);
+    await until(() => c.messages[0] === 'RFB /vnc/control', 'the control greeting');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(l.state(agent.id).holder, 'user');
+    c.ws.close();
+    await c.closed;
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(l.state(agent.id).holder, 'user');
+    await until(() => l.state(agent.id).holder === 'none', 'the grace');
+    assert.equal(l.state(agent.id).ended?.reason, 'left');
+    assert.equal((await db.select().from(messages).where(eq(messages.agentId, agent.id))).length, 0);
+  });
+
+  test('VNC: a socket looping on 4001 (browserd 502) still counts while it reopens within the grace', async () => {
+    const agent = await withBrowser();
+    lease.setLeases(lease.createLeases({ leaveGraceMs: 80 }));
+    const l = lease.leases.current;
+    const view = l.present(agent.id);
+    await l.take(agent.id);
+    browserd.vnc502 = true;
+    view();
+    const started = Date.now();
+    while (Date.now() - started < 250) {
+      const a = await openVnc(agent.id);
+      assert.equal((await a.closed).code, VNC_CLOSE.notReady);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(l.state(agent.id).holder, 'user');
+    browserd.vnc502 = false;
+  });
+
+  test('VNC: a client that doesn\'t answer pings is terminated and the grace starts; a live one stays', async () => {
+    const agent = await withBrowser();
+    lease.setLeases(lease.createLeases({ leaveGraceMs: 40 }));
+    const l = lease.leases.current;
+    const saved = vncPing.ms;
+    vncPing.ms = 30;
+    try {
+      const live = await openVnc(agent.id);
+      const dead = await openVnc(agent.id, {}, false);
+      await until(() => live.messages.length > 0 && dead.messages.length > 0, 'the greetings');
+      await l.take(agent.id);
+      // Taking control closes both (4000); reopen them on the control server.
+      await Promise.all([live.closed, dead.closed]);
+      const live2 = await openVnc(agent.id);
+      const dead2 = await openVnc(agent.id, {}, false);
+      const t0 = Date.now();
+      await dead2.closed;
+      const took = Date.now() - t0;
+      assert.ok(took >= 40 && took < 400, `terminated after ${took} ms`);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(live2.ws.readyState, WebSocket.OPEN);
+      assert.equal(l.state(agent.id).holder, 'user');
+      live2.ws.close();
+      await live2.closed;
+      await until(() => l.state(agent.id).holder === 'none', 'the grace');
+    } finally {
+      vncPing.ms = saved;
+    }
   });
 });

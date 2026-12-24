@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { api, type BrowserState } from './api';
 
+const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/** Why control went back to the agent by itself, for the Browser view; undefined if it didn't. */
+export function leaseEndedNotice(ended: BrowserState['lease']['ended'], formatTime: (iso: string) => string = clock) {
+  if (!ended) return undefined;
+  const why = ended.reason === 'left' ? 'the Browser view was away for 30 seconds' : '10 minutes without input';
+  return `Control went back to the agent at ${formatTime(ended.at)}: ${why}`;
+}
+
 type Snapshot = { state?: BrowserState; loadError?: string };
 
 /** One agent's browser state, shared by every hook instance for that agent. */

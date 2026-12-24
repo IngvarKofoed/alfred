@@ -15,6 +15,7 @@ import { Tasks } from './Tasks';
 import { Usage } from './Usage';
 import { useTasks } from './tasks';
 import { markSeen, setBadge } from './unread';
+import { useVisible } from './useVisible';
 
 // Loaded on demand: noVNC is large and runs a codec probe (a top-level await) as it loads.
 const BrowserView = lazy(() => import('./BrowserView'));
@@ -27,17 +28,6 @@ function useRoute(): [Route, (hash: string) => void] {
     return () => removeEventListener('hashchange', onHash);
   }, []);
   return [route, (hash) => (location.hash = hash)];
-}
-
-/** Whether the page is showing: a chat in a hidden tab or backgrounded app isn't being read. */
-function useVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
-  useEffect(() => {
-    const onChange = () => setVisible(document.visibilityState === 'visible');
-    document.addEventListener('visibilitychange', onChange);
-    return () => document.removeEventListener('visibilitychange', onChange);
-  }, []);
-  return visible;
 }
 
 export function App() {

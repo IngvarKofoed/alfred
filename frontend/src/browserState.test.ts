@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BrowserState } from './api';
-import { getSnapshot, postBrowserState, refreshBrowserState, subscribe } from './browserState';
+import { getSnapshot, leaseEndedNotice, postBrowserState, refreshBrowserState, subscribe } from './browserState';
 
 const state = (enabled: boolean) => ({ enabled }) as BrowserState;
 
@@ -59,4 +59,15 @@ test('a failed load keeps the last state and reports the error', async () => {
   });
   assert.equal(getSnapshot('six').state?.enabled, true);
   assert.equal(getSnapshot('six').loadError, 'offline');
+});
+
+test('the notice says why control went back by itself', () => {
+  const at = '2026-12-24T14:02:00.000Z';
+  const time = (iso: string) => (iso === at ? '14:02' : '?');
+  assert.equal(
+    leaseEndedNotice({ reason: 'left', at }, time),
+    'Control went back to the agent at 14:02: the Browser view was away for 30 seconds',
+  );
+  assert.equal(leaseEndedNotice({ reason: 'idle', at }, time), 'Control went back to the agent at 14:02: 10 minutes without input');
+  assert.equal(leaseEndedNotice(null, time), undefined);
 });

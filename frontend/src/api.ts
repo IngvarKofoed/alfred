@@ -118,8 +118,17 @@ export type BrowserState = {
   enabled: boolean;
   status: 'off' | 'creating' | 'running' | 'stopped' | 'error';
   error: string | null;
-  /** Who may drive the browser. `expiresAt`: when your control returns by itself. */
-  lease: { holder: 'none' | 'agent' | 'user'; since: string | null; expiresAt: string | null };
+  /**
+   * Who may drive the browser. `expiresAt`: when your control returns by itself without input.
+   * `ended`: why your control last ended by itself (10 minutes without input, or the Browser view
+   * away for 30 seconds), until the next Take Control.
+   */
+  lease: {
+    holder: 'none' | 'agent' | 'user';
+    since: string | null;
+    expiresAt: string | null;
+    ended: { reason: 'idle' | 'left'; at: string } | null;
+  };
   /** The agent asked you to take over. */
   takeoverRequested: boolean;
 };

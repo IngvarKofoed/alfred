@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, browserVncUrl, type Agent, type BrowserState } from './api';
 import { BROWSER_STATUS_NAMES } from './Browser';
 import { KEYS, MobileKeyboard } from './MobileKeyboard';
-import { useBrowserState } from './browserState';
+import { leaseEndedNotice, useBrowserState } from './browserState';
+import { useVisible } from './useVisible';
 import {
   FIT_VIEW,
   ZOOM_STEP,
@@ -53,6 +54,8 @@ export default function BrowserView({ agent, onLeaseChanged }: { agent: Agent; o
   // Touch screens only: the picture's zoom and pan, local to this view (starts at Fit every time).
   const [view, setView] = useState<View>(FIT_VIEW);
   const [geometry, setGeometry] = useState<Geometry>();
+  // A hidden page (another app or tab, a locked phone) closes its picture: that counts as leaving.
+  const visible = useVisible();
 
   useEffect(() => {
     const timer = setInterval(() => void refresh(), POLL_MS);
@@ -61,6 +64,7 @@ export default function BrowserView({ agent, onLeaseChanged }: { agent: Agent; o
 
   const holder = state?.lease.holder;
   const inControl = holder === 'user';
+  const ended = inControl ? undefined : leaseEndedNotice(state?.lease.ended ?? null);
 
   const lease = async (take: boolean) => {
     setBusy(true);
@@ -167,6 +171,7 @@ export default function BrowserView({ agent, onLeaseChanged }: { agent: Agent; o
           </div>
         )}
       </div>
+      {ended && <p className="notice">{ended}</p>}
       {state.takeoverRequested && !inControl && <p className="notice">The agent asked you to take over.</p>}
       {inControl && state.lease.expiresAt && <Countdown until={state.lease.expiresAt} />}
       {loadError && <p className="error">{loadError}</p>}
@@ -176,6 +181,7 @@ export default function BrowserView({ agent, onLeaseChanged }: { agent: Agent; o
       )}
       <Screen
         agentId={agent.id}
+        visible={visible}
         viewOnly={!inControl}
         keepFocus={inControl && keyboardOpen}
         touch={touch}
@@ -210,6 +216,11 @@ function Countdown({ until }: { until: string }) {
 
 type ScreenProps = {
   agentId: string;
+  /**
+   * The page is showing. While hidden there is no connection, so the backend counts the Browser
+   * view as left (docs/specs/2026-12-24-leaving-the-browser-view-returns-control.md).
+   */
+  visible: boolean;
   viewOnly: boolean;
   /**
    * The on-screen keyboard is open: taps on the picture mustn't take the focus from its field
@@ -229,9 +240,10 @@ type ScreenProps = {
   onLeaseChange: () => void;
 };
 
-/** The noVNC picture. Reconnects by itself when the lease changes. */
+/** The noVNC picture. Reconnects by itself when the lease changes or the page shows again. */
 function Screen({
   agentId,
+  visible,
   viewOnly,
   keepFocus,
   touch,
@@ -272,6 +284,11 @@ function Screen({
   updateGeometryRef.current = updateGeometry;
 
   useEffect(() => {
+    if (!visible) {
+      // A stale Reconnect button mustn't show while hidden; showing again connects anyway.
+      setDisconnected(false);
+      return;
+    }
     let disposed = false;
     let closed = false;
     // Our own socket: noVNC doesn't pass on the close code.
@@ -324,7 +341,7 @@ function Screen({
       // A closed socket has already made noVNC tear itself down.
       if (!closed) client.disconnect();
     };
-  }, [agentId, attempt]);
+  }, [agentId, attempt, visible]);
 
   useEffect(() => {
     if (rfb.current) rfb.current.viewOnly = viewOnly;

@@ -3,6 +3,10 @@
  * (Take Control, Return Control, activity) and the VNC proxy. The proxy relays raw RFB bytes to
  * browserd's view-only or interactive VNC server by the lease and never parses them: on every
  * change of the user's lease it closes the socket (4000), and the client reconnects to the other.
+ * Each open socket counts as the user being on the Browser view (`leases.present`): when the last
+ * one closes, the user's lease ends after a grace (docs/specs/2026-12-24-leaving-the-browser-view-returns-control.md).
+ * The proxy pings every socket and terminates one that didn't answer the previous ping, so a
+ * suspended phone's socket stops counting.
  */
 import type {} from '@fastify/websocket';
 import type { FastifyInstance } from 'fastify';
@@ -27,6 +31,9 @@ export const VNC_CLOSE = {
   /** The browser isn't running. */
   notRunning: 4409,
 } as const;
+
+/** How often the VNC proxy pings its client sockets; tests shorten it. */
+export const vncPing = { ms: 10_000 };
 
 const actionInput = z.object({ action: z.enum(['enable', 'disable', 'restart', 'reset', 'delete-profile']) });
 const leaseInput = z.union([z.object({ take: z.boolean() }).strict(), z.object({ activity: z.literal(true) }).strict()]);
@@ -80,11 +87,29 @@ export function browserRoutes(app: FastifyInstance, findAgent: FindAgent): void 
     let upstream: WebSocket | undefined;
     let closed = false;
     let unsubscribe: (() => void) | undefined;
+    let leaveRelease: (() => void) | undefined;
+
+    // A client that didn't answer the previous ping is gone (a suspended phone): drop it.
+    let alive = true;
+    socket.on('pong', () => {
+      alive = true;
+    });
+    const pingTimer = setInterval(() => {
+      if (!alive) {
+        socket.terminate();
+        return close(1001, 'no pong');
+      }
+      alive = false;
+      if (socket.readyState === WebSocket.OPEN) socket.ping();
+    }, vncPing.ms);
+    pingTimer.unref?.();
 
     const close = (code: number, reason: string) => {
       if (closed) return;
       closed = true;
+      clearInterval(pingTimer);
       unsubscribe?.();
+      leaveRelease?.();
       if (upstream && upstream.readyState !== WebSocket.CLOSED) upstream.terminate();
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(code, reason);
     };
@@ -103,6 +128,8 @@ export function browserRoutes(app: FastifyInstance, findAgent: FindAgent): void 
       const agent = await findAgent((req.params as { id: string }).id);
       if (!agent) return close(VNC_CLOSE.notFound, 'agent not found');
       if (closed) return;
+      // From here until the socket closes, the user is on the Browser view.
+      leaveRelease = leases.current.present(agent.id);
       // Subscribed before choosing, so a change in between still closes the socket.
       unsubscribe = leases.current.onUserChange(agent.id, () => close(VNC_CLOSE.leaseChanged, 'lease changed'));
       const control = leases.current.state(agent.id).holder === 'user';

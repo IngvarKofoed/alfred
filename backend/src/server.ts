@@ -72,10 +72,11 @@ setBrowserManager(createBrowserManager({ log: appLog }));
 // The VNC proxy (docs/specs/2026-12-23-agent-browser.md).
 await app.register(fastifyWebsocket);
 // Return Control after a chat answer asked for takeover: the agent carries on by itself, as if
-// the user had said so. A takeover the user started, one a task run asked for, or one that timed
-// out posts nothing.
-leases.current.setReturnHook((agentId, { requested, timedOut }) => {
-  if (requested !== 'chat' || timedOut) return;
+// the user had said so. A takeover the user started or one a task run asked for posts nothing, and
+// so does one that ended by itself (timing out, or leaving the Browser view): only Return Control
+// says the step is done.
+leases.current.setReturnHook((agentId, { requested, reason }) => {
+  if (requested !== 'chat' || reason !== 'returned') return;
   void postUserMessage(agentId, RETURNED_CONTROL_TEXT).catch((err) => appLog(err, 'resuming the chat after a takeover failed'));
 });
 
