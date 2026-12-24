@@ -20,3 +20,22 @@ export function tokens(n: number): string {
   if (n < 999_500) return `${Math.round(n / 1000)}k`;
   return `${(n / 1_000_000).toFixed(2)}M`;
 }
+
+/** How long ago, short: "now", "3 min", "1 h", "Yesterday", or a date. */
+export function ago(iso: string, now: number = Date.now()): string {
+  const then = new Date(iso);
+  const ms = now - then.getTime();
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return 'now';
+  if (min < 60) return `${min} min`;
+  const today = new Date(now);
+  const sameDay = then.toDateString() === today.toDateString();
+  if (sameDay && ms < 24 * 3_600_000) return `${Math.floor(ms / 3_600_000)} h`;
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (then.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return then.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    ...(then.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
+  });
+}

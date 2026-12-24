@@ -74,6 +74,8 @@ export const ApprovalsIcon = icon(
   </>,
   { linecap: true, linejoin: true },
 );
+export const CheckIcon = icon('CheckIcon', 2.6, <path d="M5 12l5 5 9-10" />, { linecap: true, linejoin: true });
+export const CrossIcon = icon('CrossIcon', 2.6, <path d="M6 6l12 12M18 6L6 18" />, { linecap: true });
 export const UsageIcon = icon('UsageIcon', 1.8, <path d="M5 20V11M12 20V4M19 20v-6" />, { linecap: true });
 export const PlusIcon = icon('PlusIcon', 2, <path d="M12 5v14M5 12h14" />, { linecap: true });
 export const LockIcon = icon(

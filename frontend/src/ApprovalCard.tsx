@@ -1,60 +1,50 @@
-import { Fragment, useState, type ReactNode } from 'react';
-import { api, modelName, type ApprovalData, type ApprovalStatus, type ScreeningJson } from './api';
+// The parts an approval is shown with. The inbox page (Approvals.tsx) and the chat card
+// (AnswerParts.tsx) are two compositions of them.
+import { Fragment, useState } from 'react';
+import { api, modelName, type Approval, type ApprovalData, type ApprovalStatus, type ScreeningJson } from './api';
+import { outcomeOf, rawOpenAtStart } from './approvals';
+import { CheckIcon, ChevronIcon, CrossIcon } from './icons';
 import { ScreenedText, useScreeningDetail } from './Screening';
 
-type Props = ApprovalData & {
-  /** Where the request came from, shown above it in the inbox. */
-  origin?: ReactNode;
-  /** A decision was sent, or refused because things had changed; time to reload. */
-  onDecided?: () => void;
+/** What the server answered to a decision: shown until the reloaded data says the same. */
+export type Answer = { status: ApprovalStatus; reason?: string | null; decidedAt?: string | null };
+
+/** The status to show: the server's answer while the data still says pending. */
+export function shownStatus(status: ApprovalStatus, reason: string | null | undefined, answer?: Answer): Answer {
+  return status === 'pending' && answer ? answer : { status, reason };
+}
+
+/** A decided approval's outcome as a small tinted badge. */
+export function OutcomeBadge({ status, reason }: { status: Exclude<ApprovalStatus, 'pending'>; reason?: string | null }) {
+  const { label, tone } = outcomeOf(status, reason);
+  return (
+    <span className={`badge ${tone}`}>
+      {tone === 'ok' && <CheckIcon />}
+      {tone === 'bad' && <CrossIcon />}
+      {label}
+    </span>
+  );
+}
+
+type FactsProps = Pick<ApprovalData, 'toolName' | 'input' | 'summary' | 'details' | 'status' | 'screeningId'> & {
+  /** Show the summary as the card's heading; the page shows it in its own head. */
+  heading?: boolean;
   /** The agent the call belongs to, to load a flag's screening by `screeningId` (chat). */
   agentId?: string;
   /** A flag's screening, when the inbox sends it along. */
   screening?: ScreeningJson;
 };
 
-/** One tool call that needs a decision, with its exact arguments. */
-export function ApprovalCard({
-  approvalId,
-  toolName,
-  input,
-  summary,
-  details,
-  status,
-  reason,
-  origin,
-  onDecided,
-  agentId,
-  screeningId,
-  screening,
-}: Props) {
-  const [why, setWhy] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  /** What the server answered, shown until the reloaded data says the same. */
-  const [decided, setDecided] = useState<{ status: ApprovalStatus; reason?: string | null }>();
-  const shown = status === 'pending' && decided ? decided : { status, reason };
+/** What the call would do: the summary, the connector's details and the raw call behind a toggle. */
+export function ApprovalFacts({ toolName, input, summary, details, status, screeningId, heading = true, agentId, screening }: FactsProps) {
+  const [raw, setRaw] = useState(() => rawOpenAtStart(status, details));
   const flagged = Boolean(screening || screeningId);
-  const loaded = useScreeningDetail(agentId, screening ? undefined : screeningId);
+  const loaded = useScreeningDetail(agentId, screening || !flagged ? undefined : screeningId);
   const detail = screening ?? loaded.detail;
 
-  const decide = async (approved: boolean) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      const { approval } = await api.decideApproval(approvalId, approved, approved ? undefined : why.trim() || undefined);
-      setDecided(approval);
-    } catch (err) {
-      setError((err as Error).message);
-    }
-    setBusy(false);
-    onDecided?.();
-  };
-
-  return (
-    <section className="approval">
-      {origin && <div className="approval-origin">{origin}</div>}
-      {flagged ? (
+  if (flagged) {
+    return (
+      <div className="ap-flagged">
         <FlaggedBody
           toolName={toolName}
           details={details}
@@ -62,50 +52,135 @@ export function ApprovalCard({
           error={loaded.error}
           modelLabel={detail ? modelName([], detail.provider, detail.model) : ''}
         />
-      ) : (
-        <div className="approval-head">
-          <span>{summary}</span>
-          <code className="badge">{toolName}</code>
-        </div>
-      )}
-      {!flagged && details && Object.keys(details).length > 0 && (
-        <dl className="approval-details">
-          {Object.entries(details).map(([key, value]) => (
+      </div>
+    );
+  }
+
+  const entries = details ? Object.entries(details) : [];
+  return (
+    <div className="ap-facts">
+      {heading && <h3 className="ap-summary">{summary}</h3>}
+      {entries.length > 0 && (
+        <dl className="ap-details">
+          {entries.map(([key, value]) => (
             <Fragment key={key}>
               <dt>{key}</dt>
-              <dd>{value}</dd>
+              {isLong(value) ? (
+                <>
+                  <dd />
+                  <dd className="long">{value}</dd>
+                </>
+              ) : (
+                <dd>{value}</dd>
+              )}
             </Fragment>
           ))}
         </dl>
       )}
-      {!flagged && <pre tabIndex={0}>{JSON.stringify(input, null, 2)}</pre>}
-      {shown.status === 'pending' ? (
-        <div className="approval-actions">
+      <button type="button" className="ap-raw-toggle" aria-expanded={raw} onClick={() => setRaw(!raw)}>
+        <ChevronIcon />
+        {raw ? 'Hide raw call' : 'Show raw call'}
+      </button>
+      {raw && (
+        <pre className="ap-raw" tabIndex={0}>
+          <span className="tool">{toolName}</span>
+          {JSON.stringify(input, null, 2)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/** A value that would squeeze into the grid's second column: it drops below its key instead. */
+function isLong(value: string): boolean {
+  return value.includes('\n') || value.length > 80;
+}
+
+type DecisionProps = {
+  approvalId: string;
+  status: ApprovalStatus;
+  /** For the reject step's line: "<agent> sees your reason…". */
+  agentName: string;
+  /** A screener flag: Approve gives the agent the text, Reject withholds it. */
+  flagged?: boolean;
+  /** `bar` is pinned under the page; `inline` sits at the bottom of the chat card. */
+  layout: 'bar' | 'inline';
+  /** A decision was sent, or refused because things had changed; time to reload. */
+  onDecided?: () => void;
+  /** The server's answer, so the page or card can show it at once. */
+  onAnswer: (answer: Approval) => void;
+};
+
+/** Approve, or Reject… and then a step with an optional reason and a confirming Reject. */
+export function ApprovalDecision({ approvalId, status, agentName, flagged, layout, onDecided, onAnswer }: DecisionProps) {
+  const [rejecting, setRejecting] = useState(false);
+  const [why, setWhy] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [decided, setDecided] = useState(false);
+
+  if (status !== 'pending' || decided) return null;
+
+  const decide = async (approved: boolean) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { approval } = await api.decideApproval(approvalId, approved, approved ? undefined : why.trim() || undefined);
+      setDecided(true);
+      onAnswer(approval);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+    onDecided?.();
+  };
+
+  const body = (
+    <div className="ap-decision">
+      {flagged && !rejecting && (
+        <p className="ap-hint">Approve gives the agent the text, with today's lockdowns. Reject tells the agent you withheld it.</p>
+      )}
+      {error && <p className="error">{error}</p>}
+      {rejecting ? (
+        <div className="ap-reject">
+          <label htmlFor={`why-${approvalId}`}>Reject this request?</label>
+          <small>
+            {flagged ? `${agentName} gets a note that you withheld the text.` : `${agentName} sees your reason and carries on without it.`}
+          </small>
+          <textarea
+            id={`why-${approvalId}`}
+            value={why}
+            onChange={(e) => setWhy(e.target.value)}
+            placeholder="Reason (optional)"
+            autoFocus
+          />
+          <div className="ap-actions">
+            <button type="button" disabled={busy} onClick={() => setRejecting(false)}>
+              Back
+            </button>
+            <button type="button" className="danger-fill" disabled={busy} onClick={() => decide(false)}>
+              Reject
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="ap-actions">
+          <button type="button" className="reject" disabled={busy} onClick={() => setRejecting(true)}>
+            Reject…
+          </button>
           <button type="button" className="primary" disabled={busy} onClick={() => decide(true)}>
             Approve
           </button>
-          <button type="button" disabled={busy} onClick={() => decide(false)}>
-            Reject
-          </button>
-          <input
-            value={why}
-            onChange={(e) => setWhy(e.target.value)}
-            placeholder="Reason for rejecting (optional)"
-            aria-label="Reason for rejecting"
-          />
-          {flagged && (
-            <small className="after">
-              Approve gives the agent the text, with today's lockdowns. Reject tells the agent you withheld it.
-            </small>
-          )}
-        </div>
-      ) : (
-        <div className={shown.status === 'failed' ? 'approval-outcome activity-error' : 'approval-outcome'}>
-          {outcome(shown.status, shown.reason)}
         </div>
       )}
-      {error && <p className="error">{error}</p>}
-    </section>
+    </div>
+  );
+
+  if (layout === 'inline') return body;
+  return (
+    <div className="actionbar">
+      <div className="actionbar-inner">{body}</div>
+    </div>
   );
 }
 
@@ -163,25 +238,4 @@ function FlaggedBody({
         (detail.text === null ? <p className="empty">The text is no longer stored.</p> : <ScreenedText screening={detail} fold />)}
     </>
   );
-}
-
-function outcome(status: Exclude<ApprovalStatus, 'pending'>, reason?: string | null): string {
-  switch (status) {
-    case 'approved':
-      return 'Approved';
-    case 'rejected':
-      return reason ? `Rejected: ${reason}` : 'Rejected';
-    case 'expired':
-      return 'Expired';
-    case 'cancelled':
-      return 'Cancelled';
-    case 'executing':
-      return 'Running…';
-    case 'done':
-      return 'Done';
-    case 'failed':
-      return reason ? `Failed: ${reason}` : 'Failed';
-    case 'refused':
-      return reason ? `Refused: ${reason}` : 'Refused';
-  }
 }

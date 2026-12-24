@@ -11,7 +11,7 @@ export type MonogramAgent = { id: string; name: string; icon?: string | null; hu
  * from the id (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). Decorative: the
  * name always shows beside it. `neutral` is for an agent not created yet, which has no id to hash.
  */
-export function Monogram({ agent, size = 'md', neutral = false }: { agent: MonogramAgent; size?: 'sm' | 'md' | 'lg'; neutral?: boolean }) {
+export function Monogram({ agent, size = 'md', neutral = false }: { agent: MonogramAgent; size?: 'xs' | 'sm' | 'md' | 'lg'; neutral?: boolean }) {
   const letter = [...agent.name.trim()][0]?.toUpperCase() ?? '?';
   const Icon = agentIcon(agent.icon);
   const muted = neutral && agent.hue == null;

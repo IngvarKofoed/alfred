@@ -163,6 +163,7 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
             {dividers.get(i)?.map((c) => <Divider key={c.id} compaction={c} />)}
             <MessageView
               agentId={agent.id}
+              agentName={agent.name}
               message={m}
               providers={providers}
               live={(busy && i === messages.length - 1) || m.metadata?.status === 'resuming'}
@@ -207,6 +208,7 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
 
 type MessageViewProps = {
   agentId: string;
+  agentName: string;
   message: ChatMessage;
   providers: ProviderOption[];
   /** The answer is still being streamed. */
@@ -214,7 +216,7 @@ type MessageViewProps = {
   onDecided: () => void;
 };
 
-function MessageView({ agentId, message, providers, live, onDecided }: MessageViewProps) {
+function MessageView({ agentId, agentName, message, providers, live, onDecided }: MessageViewProps) {
   const meta = message.metadata;
 
   if (message.role === 'user') {
@@ -225,7 +227,7 @@ function MessageView({ agentId, message, providers, live, onDecided }: MessageVi
     return (
       <div className="message assistant system-notice">
         <div className="message-label">Alfred notice{meta.taskTitle && ` · ${meta.taskTitle}`}</div>
-        <AnswerParts agentId={agentId} parts={message.parts} live={false} />
+        <AnswerParts agentId={agentId} agentName={agentName} parts={message.parts} live={false} />
       </div>
     );
   }
@@ -249,7 +251,7 @@ function MessageView({ agentId, message, providers, live, onDecided }: MessageVi
           )}
         </div>
       )}
-      <AnswerParts agentId={agentId} parts={message.parts} live={live} onDecided={onDecided} />
+      <AnswerParts agentId={agentId} agentName={agentName} parts={message.parts} live={live} onDecided={onDecided} />
       {meta?.status === 'resuming' && <div className="activity">Working…</div>}
       {meta?.error && <p className="error">{meta.error}</p>}
       {footer && <div className="meta">{footer}</div>}

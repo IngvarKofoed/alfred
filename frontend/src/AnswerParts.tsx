@@ -1,8 +1,10 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import { shownUrl, type Activity, type ApprovalData, type ChatMessage, type Source } from './api';
-import { ApprovalCard } from './ApprovalCard';
+import { ApprovalDecision, ApprovalFacts, OutcomeBadge, shownStatus, type Answer } from './ApprovalCard';
+import { outcomeOf } from './approvals';
 import { fileName } from './format';
+import { ApprovalsIcon, ChevronIcon } from './icons';
 
 type Block =
   | { type: 'reasoning'; text: string }
@@ -13,11 +15,14 @@ type Block =
 /** The answer's text, reasoning and activity rows in order, followed by its sources. */
 export function AnswerParts({
   agentId,
+  agentName = 'The agent',
   parts,
   live,
   onDecided,
 }: {
   agentId: string;
+  /** For the reject step's line on an approval card. A task run's page doesn't pass it. */
+  agentName?: string;
   parts: ChatMessage['parts'];
   live: boolean;
   /** An approval in this answer was decided, or turned out to be decided already. */
@@ -56,7 +61,15 @@ export function AnswerParts({
         }
         if (block.type === 'activity') return <ActivityRow key={i} agentId={agentId} activity={block.activity} live={live} />;
         if (block.type === 'approval') {
-          return <ApprovalCard key={block.approval.approvalId} {...block.approval} agentId={agentId} onDecided={onDecided} />;
+          return (
+            <ChatApproval
+              key={block.approval.approvalId}
+              approval={block.approval}
+              agentId={agentId}
+              agentName={agentName}
+              onDecided={onDecided}
+            />
+          );
         }
         return (
           <div className="markdown" key={i}>
@@ -77,6 +90,83 @@ export function AnswerParts({
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * An approval in the chat: a card headed "Needs your approval" while it waits, then one row with
+ * its outcome that opens in place.
+ */
+function ChatApproval({
+  approval,
+  agentId,
+  agentName,
+  onDecided,
+}: {
+  approval: ApprovalData;
+  agentId: string;
+  agentName: string;
+  onDecided?: () => void;
+}) {
+  const [answer, setAnswer] = useState<Answer>();
+  const [open, setOpen] = useState(false);
+  const shown = shownStatus(approval.status, approval.reason, answer);
+  const facts = (
+    <ApprovalFacts
+      toolName={approval.toolName}
+      input={approval.input}
+      summary={approval.summary}
+      details={approval.details}
+      status={shown.status}
+      screeningId={approval.screeningId}
+      heading={shown.status === 'pending'}
+      agentId={agentId}
+    />
+  );
+
+  if (shown.status === 'pending') {
+    return (
+      <section className="ap pending">
+        <div className="ap-body">
+          <div className="ap-kicker">
+            <ApprovalsIcon />
+            Needs your approval
+          </div>
+          {facts}
+          <ApprovalDecision
+            approvalId={approval.approvalId}
+            status={shown.status}
+            agentName={agentName}
+            flagged={Boolean(approval.screeningId)}
+            layout="inline"
+            onDecided={onDecided}
+            onAnswer={setAnswer}
+          />
+        </div>
+      </section>
+    );
+  }
+
+  const outcome = outcomeOf(shown.status, shown.reason);
+  return (
+    <div className="dlist">
+      <button type="button" className="drow" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="drow-text">
+          <strong>{approval.summary}</strong>
+        </span>
+        <OutcomeBadge status={shown.status} reason={shown.reason} />
+        <ChevronIcon className="chev" />
+      </button>
+      {open && (
+        <div className="dopen">
+          <div className={outcome.tone === 'bad' ? 'outcome bad' : 'outcome'}>
+            <b>{outcome.label}</b>
+            {outcome.text.slice(outcome.label.length)}
+          </div>
+          {facts}
+        </div>
+      )}
+    </div>
   );
 }
 

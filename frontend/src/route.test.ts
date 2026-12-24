@@ -31,3 +31,12 @@ test('#/a/<id>/screening is the Screening view', () => {
   assert.deepEqual(parseRoute('#/a/a1/screening'), { view: 'screening', id: 'a1' });
   assert.deepEqual(parseRoute('#/agents/a1/screening/x'), { view: 'screening', id: 'a1' });
 });
+
+test('a second segment under approvals is an approval page', () => {
+  assert.deepEqual(parseRoute('#/approvals/x1'), { view: 'approvals', approvalId: 'x1' });
+});
+
+test('the approvals inbox has no approvalId', () => {
+  assert.deepEqual(parseRoute('#/approvals'), { view: 'approvals' });
+  assert.deepEqual(parseRoute('#/approvals/'), { view: 'approvals' });
+});

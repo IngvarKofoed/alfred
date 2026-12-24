@@ -1,14 +1,15 @@
 export type Route =
   | { view: 'home' }
   | { view: 'new' }
-  | { view: 'approvals' }
+  | { view: 'approvals'; approvalId?: string }
   | { view: 'usage' }
   | { view: 'chat' | 'settings' | 'tasks' | 'memory' | 'browser' | 'screening'; id: string; taskId?: string };
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
   if (parts[0] === 'new') return { view: 'new' };
-  if (parts[0] === 'approvals') return { view: 'approvals' };
+  // `#/approvals/<id>` is one approval's page, inside the inbox.
+  if (parts[0] === 'approvals') return parts[1] ? { view: 'approvals', approvalId: parts[1] } : { view: 'approvals' };
   if (parts[0] === 'usage') return { view: 'usage' };
   // `agents/<id>` is the form in push links about a broken connection.
   if ((parts[0] === 'a' || parts[0] === 'agents') && parts[1]) {

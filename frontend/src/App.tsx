@@ -166,8 +166,12 @@ export function App() {
 
         {route.view === 'approvals' && (
           <>
-            <PlainHeader title="Approvals" />
-            <Approvals onRefresh={reloadAgents} />
+            {route.approvalId ? (
+              <PlainHeader title="Approval" back="#/approvals" />
+            ) : (
+              <PlainHeader title="Approvals" />
+            )}
+            <Approvals key={route.approvalId ?? ''} approvalId={route.approvalId} onRefresh={reloadAgents} />
           </>
         )}
 
@@ -254,11 +258,12 @@ export function App() {
 }
 
 /** The header of a pane that isn't an agent's: back on the phone, then the title. */
-function PlainHeader({ title }: { title: string }) {
+/** `back` is a page inside the view (an approval's page): its Back shows on desktop too, with no list beside it. */
+function PlainHeader({ title, back }: { title: string; back?: string }) {
   return (
     <header className="main-header">
       <div className="hdr-row">
-        <a href="#/" className="back" aria-label="Back to agents">
+        <a href={back ?? '#/'} className={back ? 'back always' : 'back'} aria-label={back ? 'Back' : 'Back to agents'}>
           <BackIcon />
         </a>
         <h2 className="page-title">{title}</h2>
