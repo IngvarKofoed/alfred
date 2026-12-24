@@ -430,6 +430,10 @@ pre.file-preview { background: var(--bg); border-radius: var(--r-sm); padding: 0
 .mobile-keys { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .mobile-keys button { min-width: 2.6rem; padding: 0.45rem 0.6rem; border-radius: var(--r-sm); }
 .browser-canvas { position: absolute; inset: 0; overflow: hidden; }
+/* Touch screens only: page keys and zoom in the bar. Zoom sizes .browser-canvas inline. */
+.browser-tools, .browser-zoom { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.browser-tools { gap: 0.5rem; }
+.browser-tools button { min-width: 2.6rem; padding: 0.45rem 0.6rem; border-radius: var(--r-sm); }
 .browser-disconnected { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; background: rgb(0 0 0 / 0.6); border-radius: var(--r-sm); }
 
 /* Connectors */

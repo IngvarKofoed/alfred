@@ -10,6 +10,8 @@ export const KEYS = {
   Up: 0xff52,
   Right: 0xff53,
   Down: 0xff54,
+  Page_Up: 0xff55,
+  Page_Down: 0xff56,
 } as const;
 
 /** The keysym of a typed character: Latin-1 as itself, anything else as 0x01000000 + code point. */
@@ -42,9 +44,12 @@ const SENTINEL = ' ';
 /** The field is emptied (back to the sentinel) past this length, so it never grows. */
 const MAX_LENGTH = 64;
 
-const SPECIAL: { label: string; keysym: number }[] = [
+/** The key row, in order; Done follows it. */
+export const SPECIAL: { label: string; keysym: number }[] = [
   { label: 'Esc', keysym: KEYS.Escape },
   { label: 'Tab', keysym: KEYS.Tab },
+  { label: 'PgUp', keysym: KEYS.Page_Up },
+  { label: 'PgDn', keysym: KEYS.Page_Down },
   { label: '←', keysym: KEYS.Left },
   { label: '↑', keysym: KEYS.Up },
   { label: '↓', keysym: KEYS.Down },
