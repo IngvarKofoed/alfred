@@ -42,6 +42,13 @@ export const agents = pgTable('agents', {
   screeningSince: timestamp('screening_since', { withTimezone: true }),
   /** Screen outgoing: after private data, URLs, typed text and commands are checked before they run. Only with screening. */
   screenOutgoing: boolean('screen_outgoing').notNull().default(false),
+  /**
+   * The second opinion on every flag (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md).
+   * All null: Default, resolved at check time by `defaultSecondOpinion()` from the screener.
+   */
+  secondProvider: text('second_provider'),
+  secondModel: text('second_model'),
+  secondLevel: text('second_level'),
   /** When the browser-and-screening defaults were applied (once per agent; null retries at the next boot). */
   zoneDefaultsAt: timestamp('zone_defaults_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -476,7 +483,10 @@ export const shownFiles = pgTable(
 );
 
 export type ScreeningVerdict = 'pass' | 'flag';
-export type ChunkVerdict = { verdict: ScreeningVerdict; reason: string; failed?: boolean };
+/** One check's verdict on one chunk. `quoteAt`/`quoteLength`: the matched span in the whole screened text, absent when the quote wasn't found. */
+export type CheckVerdict = { verdict: ScreeningVerdict; reason: string; failed?: boolean; quote?: string; quoteAt?: number; quoteLength?: number };
+/** The screener's verdict on one chunk, with the second opinion's when the chunk was flagged (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md). */
+export type ChunkVerdict = CheckVerdict & { second?: CheckVerdict };
 
 /**
  * One untrusted tool result the screener read (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md):
@@ -515,6 +525,33 @@ export const screenings = pgTable(
     outputTokens: integer('output_tokens'),
     cost: numeric('cost', { precision: 12, scale: 6, mode: 'number' }),
     durationMs: integer('duration_ms'),
+    /**
+     * The first screener's quote for the reported chunk and where it matched in the screened text
+     * (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md). `quoteFound` null: no quote
+     * (a pass, a failure flag, or a row from before quotes).
+     */
+    quote: text('quote'),
+    quoteFound: boolean('quote_found'),
+    quoteAt: integer('quote_at'),
+    quoteLen: integer('quote_len'),
+    /**
+     * The second opinion, run on flags only; all null when there was none. The top-level verdict,
+     * reason and failed are the final result; provider and model stay the first screener's, and
+     * `cost` is the sum of both checks (`secondCost` is the second's share).
+     */
+    secondProvider: text('second_provider'),
+    secondModel: text('second_model'),
+    secondLevel: text('second_level'),
+    secondVerdict: text('second_verdict', { enum: ['pass', 'flag'] }),
+    secondReason: text('second_reason'),
+    secondQuote: text('second_quote'),
+    secondQuoteAt: integer('second_quote_at'),
+    secondQuoteLen: integer('second_quote_len'),
+    secondFailed: boolean('second_failed'),
+    secondCost: numeric('second_cost', { precision: 12, scale: 6, mode: 'number' }),
+    secondInputTokens: integer('second_input_tokens'),
+    secondOutputTokens: integer('second_output_tokens'),
+    secondDurationMs: integer('second_duration_ms'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('screenings_agent_created_idx').on(t.agentId, t.createdAt), index('screenings_tool_call_idx').on(t.toolCallId)],

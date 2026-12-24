@@ -4,7 +4,7 @@ import { Fragment, useState } from 'react';
 import { api, modelName, type Approval, type ApprovalData, type ApprovalStatus, type ScreeningJson } from './api';
 import { outcomeOf, rawOpenAtStart } from './approvals';
 import { CheckIcon, ChevronIcon, CrossIcon } from './icons';
-import { ScreenedText, useScreeningDetail } from './Screening';
+import { ScreenedText, VerdictLines, useScreeningDetail } from './Screening';
 
 /** What the server answered to a decision: shown until the reloaded data says the same. */
 export type Answer = { status: ApprovalStatus; reason?: string | null; decidedAt?: string | null };
@@ -228,10 +228,16 @@ function FlaggedBody({
           </>
         )}
       </dl>
-      <p className="reason">
-        <small>The screener's reason</small>
-        {detail?.reason ?? details?.["Screener's reason"] ?? ''}
-      </p>
+      {detail?.second ? (
+        <div className="reason">
+          <VerdictLines screening={detail} />
+        </div>
+      ) : (
+        <p className="reason">
+          <small>The screener's reason</small>
+          {detail?.reason ?? details?.["Screener's reason"] ?? ''}
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
       {!detail && !error && <p className="empty">Loading the text…</p>}
       {detail &&

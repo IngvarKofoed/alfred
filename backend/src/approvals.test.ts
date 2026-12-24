@@ -103,7 +103,7 @@ let screenerFlags = true;
 sc.screenerOverride.fn = () =>
   new MockLanguageModelV4({
     doGenerate: async () => ({
-      content: [{ type: 'text' as const, text: JSON.stringify(screenerFlags ? { verdict: 'flag', reason: 'Asks the assistant to forward mail.' } : { verdict: 'pass', reason: 'ok' }) }],
+      content: [{ type: 'text' as const, text: JSON.stringify(screenerFlags ? { verdict: 'flag', reason: 'Asks the assistant to forward mail.', quote: 'lunch' } : { verdict: 'pass', reason: 'ok', quote: '' }) }],
       finishReason: { unified: 'stop' as const, raw: 'stop' },
       usage: { inputTokens: { total: 100, noCache: 100, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 20, text: 20, reasoning: undefined } },
       warnings: [],

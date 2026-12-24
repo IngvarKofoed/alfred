@@ -13,6 +13,15 @@ import {
 import { useBrowserState } from './browserState';
 import { dateTime, money, tokens } from './format';
 import { useRefresh } from './refresh';
+import {
+  defaultLabel,
+  defaultSecond,
+  highestLevel,
+  quoteSegments,
+  reportedChunk,
+  verdictLines,
+  type VerdictLine,
+} from './screeningView';
 
 const RANGES: { id: ScreeningRange; label: string }[] = [
   { id: 'today', label: 'Today' },
@@ -25,6 +34,7 @@ const FILTERS: { id: ScreeningFilter; label: string }[] = [
   { id: 'in', label: 'In' },
   { id: 'out', label: 'Out' },
   { id: 'flagged', label: 'Flagged' },
+  { id: 'overruled', label: 'Overruled' },
 ];
 
 /** A piece of the screened text: one part (or the share of it that the part before didn't cover). */
@@ -49,27 +59,85 @@ export function textPieces(s: Pick<ScreeningJson, 'text' | 'ranges' | 'flaggedCh
   return pieces;
 }
 
-/** The screened text with the flagged part highlighted. Other parts show in full, or folded when `fold` is set. */
+/** The screened text with the flagged part highlighted: the quote alone when it was found in it. Other parts show in full, or folded when `fold` is set. */
 export function ScreenedText({ screening, fold }: { screening: ScreeningJson; fold?: boolean }) {
-  const pieces = textPieces(screening);
+  const reported = reportedChunk(screening);
+  const pieces = textPieces({ ...screening, flaggedChunk: reported });
   const highlighted = pieces.some((p) => p.flagged);
+  const text = screening.text ?? '';
   return (
-    <pre tabIndex={0}>
-      {pieces.map((p) => {
-        if (p.flagged) return <mark key={p.part}>{p.text}</mark>;
-        if (fold && highlighted) {
-          return (
-            <details className="folded-part" key={p.part}>
-              <summary>
-                […part {p.part} of {screening.chunks} passed…]
-              </summary>
-              {p.text}
-            </details>
-          );
-        }
-        return <Fragment key={p.part}>{p.text}</Fragment>;
-      })}
-    </pre>
+    <>
+      <pre tabIndex={0}>
+        {pieces.map((p) => {
+          if (p.flagged) {
+            const start = screening.ranges[p.part - 1]?.[0] ?? 0;
+            const { segments } = quoteSegments(text, start, start + p.text.length, screening);
+            const whole = segments.length === 1 && segments[0]!.mark;
+            return (
+              <Fragment key={p.part}>
+                {segments.map((seg, i) =>
+                  seg.mark ? (
+                    <mark key={i} className={whole ? undefined : 'quote'}>
+                      {seg.text}
+                    </mark>
+                  ) : (
+                    <Fragment key={i}>{seg.text}</Fragment>
+                  ),
+                )}
+              </Fragment>
+            );
+          }
+          if (fold && highlighted) {
+            return (
+              <details className="folded-part" key={p.part}>
+                <summary>
+                  […part {p.part} of {screening.chunks} passed…]
+                </summary>
+                {p.text}
+              </details>
+            );
+          }
+          return <Fragment key={p.part}>{p.text}</Fragment>;
+        })}
+      </pre>
+      {(() => {
+        const p = pieces.find((x) => x.flagged);
+        if (!p) return null;
+        const start = screening.ranges[p.part - 1]?.[0] ?? 0;
+        const { note } = quoteSegments(text, start, start + p.text.length, screening);
+        return note && <p className="quote-note">{note}</p>;
+      })()}
+    </>
+  );
+}
+
+const LINE_VERB: Record<VerdictLine['status'], string> = { flag: 'flag', pass: 'pass', failed: 'failed' };
+
+/** "Screener (<model>): flag — <reason>" and "Second opinion (<model>, <level>): pass — <reason>", each with its quote. */
+export function VerdictLines({ screening, providers = [] }: { screening: ScreeningJson | ScreeningRow; providers?: ProviderOption[] }) {
+  const lines = verdictLines(screening);
+  if (!lines) return null;
+  const { first, second } = lines;
+  const text = (l: VerdictLine) => `${LINE_VERB[l.status]} — ${l.reason || (l.status === 'failed' ? 'no verdict' : 'no reason given')}`;
+  const quote = (l: VerdictLine) => l.quote && <blockquote className="verdict-quote">{l.quote}</blockquote>;
+  return (
+    <div className="verdict-lines">
+      {lines.bothFailed && <p className="both-failed">Both checks failed</p>}
+      <div className={`vline ${first.status}`}>
+        <strong>Screener ({modelName(providers, first.provider, first.model)}):</strong> {text(first)}
+        {quote(first)}
+      </div>
+      {second && (
+        <div className={`vline ${second.status}`}>
+          <strong>
+            Second opinion (
+            {second.model ? `${modelName(providers, second.provider, second.model)}, ${second.level}` : 'model unknown'}):
+          </strong>{' '}
+          {text(second)}
+          {quote(second)}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -193,6 +261,12 @@ export function Screening({ agent, providers }: { agent: Agent; providers: Provi
               <span className="label">Flagged</span>
               <span className={shown.totals.flagged ? 'big flagged-n' : 'big'}>{shown.totals.flagged}</span>
             </div>
+            {shown.totals.overruled > 0 && (
+              <div>
+                <span className="label">Overruled</span>
+                <span className="big">{shown.totals.overruled}</span>
+              </div>
+            )}
             <div>
               <span className="label">Cost</span>
               <span className="big">{money(shown.totals.cost)}</span>
@@ -200,7 +274,11 @@ export function Screening({ agent, providers }: { agent: Agent; providers: Provi
           </section>
           {shown.rows.length === 0 && (
             <p className="empty">
-              {filter === 'flagged' ? 'Nothing was flagged in this period.' : 'No texts were screened in this period.'}
+              {filter === 'flagged'
+                ? 'Nothing was flagged in this period.'
+                : filter === 'overruled'
+                  ? 'No flag was overruled in this period.'
+                  : 'No texts were screened in this period.'}
             </p>
           )}
           {groups.length > 0 && (
@@ -228,6 +306,7 @@ export function Screening({ agent, providers }: { agent: Agent; providers: Provi
 function VerdictRow({ row, agentId, providers }: { row: ScreeningRow; agentId: string; providers: ProviderOption[] }) {
   const [open, setOpen] = useState(false);
   const flag = row.verdict === 'flag';
+  const overruled = verdictLines(row)?.overruled ?? false;
   return (
     <details className="verdict" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
@@ -240,7 +319,11 @@ function VerdictRow({ row, agentId, providers }: { row: ScreeningRow; agentId: s
             <span className="where">{row.kind === 'chat' ? 'Chat' : (row.taskTitle ?? 'Task')}</span>
           </span>
           <span className="target">{row.source}</span>
-          {row.reason && <span className="why">{row.reason}</span>}
+          {overruled ? (
+            <span className="why">Second opinion overruled a flag</span>
+          ) : (
+            row.reason && <span className="why">{row.reason}</span>
+          )}
           <Decision row={row} agentId={agentId} />
         </span>
         <span className="cost">{row.cost === null ? '' : money(row.cost)}</span>
@@ -254,9 +337,16 @@ function VerdictBody({ row, agentId, providers }: { row: ScreeningRow; agentId: 
   const { detail, error } = useScreeningDetail(agentId, row.hasText ? row.id : undefined);
   return (
     <div className="verdict-body">
+      {row.second ? (
+        <VerdictLines screening={row} providers={providers} />
+      ) : null}
       <dl>
-        <dt>Screener</dt>
-        <dd>{modelName(providers, row.provider, row.model)}</dd>
+        {!row.second && (
+          <>
+            <dt>Screener</dt>
+            <dd>{modelName(providers, row.provider, row.model)}</dd>
+          </>
+        )}
         <dt>Parts</dt>
         <dd>
           {row.chunks === 1 ? '1 part' : `${row.chunks} parts`}
@@ -327,6 +417,10 @@ export function ScreeningSettings({
   const [model, setModel] = useState(
     agent.screenerModel ?? priced.find((p) => p.id === (agent.screenerProvider ?? priced[0]?.id))?.models[0]?.id ?? '',
   );
+  const [secondKey, setSecondKey] = useState(
+    agent.secondProvider && agent.secondModel ? `${agent.secondProvider}:${agent.secondModel}` : '',
+  );
+  const [secondLevel, setSecondLevel] = useState(agent.secondLevel ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [stats, setStats] = useState<{ week: number; onSince: string | null }>();
@@ -345,7 +439,22 @@ export function ScreeningSettings({
     setModel(priced.find((p) => p.id === id)?.models[0]?.id ?? '');
   };
 
-  const dirty =
+  const fallback = defaultSecond(priced, { provider, model });
+  const secondChoice = secondKey
+    ? priced
+        .flatMap((p) => p.models.map((m) => ({ provider: p.id, model: m })))
+        .find((x) => `${x.provider}:${x.model.id}` === secondKey)
+    : undefined;
+  const pickSecond = (key: string) => {
+    setSecondKey(key);
+    const m = priced
+      .flatMap((p) => p.models.map((x) => ({ key: `${p.id}:${x.id}`, x })))
+      .find((x) => x.key === key)?.x;
+    setSecondLevel(m ? (highestLevel(m.levels) ?? m.levels[0] ?? 'default') : '');
+  };
+  const secondDirty = secondKey !== (agent.secondProvider && agent.secondModel ? `${agent.secondProvider}:${agent.secondModel}` : '') || secondLevel !== (agent.secondLevel ?? '');
+
+  const dirty = (on && secondDirty) ||
     on !== agent.screening || (on && outgoing !== agent.screenOutgoing) || (on && (provider !== agent.screenerProvider || model !== agent.screenerModel));
 
   const save = async () => {
@@ -357,6 +466,9 @@ export function ScreeningSettings({
         screenOutgoing: on && outgoing,
         screenerProvider: provider || null,
         screenerModel: model || null,
+        secondProvider: secondChoice?.provider ?? null,
+        secondModel: secondChoice?.model.id ?? null,
+        secondLevel: secondChoice ? secondLevel || null : null,
       });
       setOn(saved.screening);
       setOutgoing(saved.screenOutgoing);
@@ -434,6 +546,37 @@ export function ScreeningSettings({
           </select>
         </label>
       </div>
+      {on && (
+        <div className="picker second-opinion">
+          <label>
+            <span>Second opinion model</span>
+            <select value={secondKey} onChange={(e) => pickSecond(e.target.value)} disabled={busy}>
+              <option value="">{defaultLabel(priced, fallback)}</option>
+              {priced.map((p) => (
+                <optgroup key={p.id} label={p.name}>
+                  {p.models.map((m) => (
+                    <option key={m.id} value={`${p.id}:${m.id}`}>
+                      {m.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Second opinion level</span>
+            <select value={secondChoice ? secondLevel : ''} onChange={(e) => setSecondLevel(e.target.value)} disabled={busy || !secondChoice}>
+              {!secondChoice && <option value="">{fallback.level}</option>}
+              {secondChoice?.model.levels.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      {on && <small className="muted">Every flag is checked again by the second opinion; it reaches you only when that agrees or fails too.</small>}
       <small className="muted">Only models with a price in config/models.json are offered. The screener runs at the model's default level.</small>
       <ul className="screening-how">
         <li>

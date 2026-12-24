@@ -32,6 +32,10 @@ export type Agent = {
   zoneDefaultsAt: string | null;
   screenerProvider: string | null;
   screenerModel: string | null;
+  /** The second opinion on every flag; all null means Default (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md). */
+  secondProvider: string | null;
+  secondModel: string | null;
+  secondLevel: string | null;
   /** When screening was last turned on. */
   screeningSince: string | null;
   createdAt: string;
@@ -43,7 +47,16 @@ export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'mod
   toolRisk?: Record<string, RiskLevel>;
 };
 
-export type ScreeningInput = { screening: boolean; screenOutgoing?: boolean; screenerProvider: string | null; screenerModel: string | null };
+export type ScreeningInput = {
+  screening: boolean;
+  screenOutgoing?: boolean;
+  screenerProvider: string | null;
+  screenerModel: string | null;
+  /** Null (all three): Default, the screener's model at its highest level or the next pricier keyed model. */
+  secondProvider?: string | null;
+  secondModel?: string | null;
+  secondLevel?: string | null;
+};
 
 /** Least strict first. */
 export const RISK_LEVELS = ['read', 'write-local', 'consequential'] as const;
@@ -172,7 +185,39 @@ export type ApprovalData = {
   screeningId?: string;
 };
 
-export type ChunkVerdict = { verdict: 'pass' | 'flag'; reason: string; failed?: boolean };
+/** One check's verdict on one chunk. `quoteAt`/`quoteLength`: the matched span in the whole `text`, absent when the quote wasn't found. */
+export type CheckVerdict = { verdict: 'pass' | 'flag'; reason: string; failed?: boolean; quote?: string; quoteAt?: number; quoteLength?: number };
+/** The screener's verdict on one chunk, plus the second opinion's when the screener flagged it. */
+export type ChunkVerdict = CheckVerdict & { second?: CheckVerdict };
+
+/** The second opinion of a screening; null when nothing was flagged (or the row is from before second opinions). */
+export type SecondOpinion = {
+  provider: string;
+  model: string;
+  level: string;
+  verdict: 'pass' | 'flag';
+  reason: string;
+  /** The second check's quote for the reported chunk; null when it gave none. */
+  quote: string | null;
+  /** Matched span in `text`; null when not found or no quote. */
+  quoteAt: number | null;
+  quoteLength: number | null;
+  failed: boolean;
+  /** The second check's share of `cost`. */
+  cost: number | null;
+};
+
+/**
+ * Quote fields of a screening: the first screener's quote for the reported chunk. `quoteFound`
+ * null: no quote (a pass, a failure flag, an old row); false: a quote that isn't in the text.
+ */
+export type ScreeningQuote = {
+  quote: string | null;
+  quoteFound: boolean | null;
+  quoteAt: number | null;
+  quoteLength: number | null;
+  second: SecondOpinion | null;
+};
 
 /** One screening, with the text as the screener read it. */
 export type ScreeningJson = {
@@ -191,10 +236,11 @@ export type ScreeningJson = {
   text: string | null;
   /** Each part as [start, end) offsets into `text`; consecutive parts overlap by 1,000 characters. */
   ranges: [number, number][];
-};
+} & ScreeningQuote;
 
 export type ScreeningRange = 'today' | '7d' | '30d';
-export type ScreeningFilter = 'all' | 'flagged' | 'in' | 'out';
+/** `overruled`: the screener flagged, the second opinion passed. */
+export type ScreeningFilter = 'all' | 'flagged' | 'overruled' | 'in' | 'out';
 
 export type ScreeningRow = {
   id: string;
@@ -221,13 +267,14 @@ export type ScreeningRow = {
   /** False once a pass's text was cleared after 30 days. */
   hasText: boolean;
   decision: null | { approvalId: string; status: string; reason: string | null; decidedAt: string | null };
-};
+} & ScreeningQuote;
 
 export type ScreeningsResponse = {
   range: ScreeningRange;
   filter: ScreeningFilter;
   since: string;
-  totals: { count: number; flagged: number; cost: number };
+  /** `overruled`: flags the second opinion passed. */
+  totals: { count: number; flagged: number; overruled: number; cost: number };
   /** Texts screened in the last 7 days. */
   week: number;
   /** Null when screening is off. */

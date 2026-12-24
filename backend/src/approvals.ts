@@ -18,6 +18,8 @@ import {
   type PausedAnswer,
   pausedAnswers,
   type PausedSnapshot,
+  type CheckVerdict,
+  type ChunkVerdict,
   type Screening,
   screenings,
   taskRuns,
@@ -28,7 +30,7 @@ import { sendPush } from './notify.js';
 import { summarize } from './risk.js';
 import type { Describer } from './connectors/connections.js';
 import { type PendingApproval, type RefusedCall, type RunningAnswer, runAnswer } from './runner.js';
-import { chunkRanges, type ScreenContext, screenedText, WITHHELD_TEXT } from './screener.js';
+import { chunkRanges, findQuote, type ScreenContext, screenedText, WITHHELD_TEXT } from './screener.js';
 
 /** Pending approvals older than this expire, as rejected. */
 export const APPROVAL_TTL_MS = 24 * 60 * 60_000;
@@ -688,10 +690,62 @@ export type ScreeningJson = {
   chunks: number;
   /** 1-based; null on a pass. */
   flaggedChunk: number | null;
-  chunkVerdicts: { verdict: 'pass' | 'flag'; reason: string; failed?: boolean }[];
+  chunkVerdicts: ChunkVerdict[];
   text: string | null;
   ranges: [number, number][];
+} & ScreeningQuoteJson;
+
+/** The second opinion of a screening (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md). */
+export type SecondOpinionJson = {
+  provider: string;
+  model: string;
+  level: string;
+  verdict: 'pass' | 'flag';
+  reason: string;
+  quote: string | null;
+  quoteAt: number | null;
+  quoteLength: number | null;
+  failed: boolean;
+  /** The second check's share of the row's cost. */
+  cost: number | null;
 };
+
+/** The first screener's quote for the reported chunk (`quoteFound` null: no quote), and the second opinion (null when none ran). */
+export type ScreeningQuoteJson = {
+  quote: string | null;
+  quoteFound: boolean | null;
+  quoteAt: number | null;
+  quoteLength: number | null;
+  second: SecondOpinionJson | null;
+};
+
+type QuoteColumns = 'quote' | 'quoteFound' | 'quoteAt' | 'quoteLen' | 'secondProvider' | 'secondModel' | 'secondLevel' | 'secondVerdict';
+type SecondColumns = 'secondReason' | 'secondQuote' | 'secondQuoteAt' | 'secondQuoteLen' | 'secondFailed' | 'secondCost';
+
+/** The quote and second-opinion fields of a screenings row, as the API returns them. */
+export function screeningQuoteJson(s: Pick<Screening, QuoteColumns | SecondColumns>): ScreeningQuoteJson {
+  return {
+    quote: s.quote,
+    quoteFound: s.quoteFound,
+    quoteAt: s.quoteAt,
+    quoteLength: s.quoteLen,
+    second:
+      s.secondVerdict && s.secondProvider && s.secondModel
+        ? {
+            provider: s.secondProvider,
+            model: s.secondModel,
+            level: s.secondLevel ?? 'default',
+            verdict: s.secondVerdict,
+            reason: s.secondReason ?? '',
+            quote: s.secondQuote,
+            quoteAt: s.secondQuoteAt,
+            quoteLength: s.secondQuoteLen,
+            failed: s.secondFailed === true,
+            cost: s.secondCost === null ? null : Number(s.secondCost),
+          }
+        : null,
+  };
+}
 
 export function screeningJson(s: Screening): ScreeningJson {
   const text = s.output === null || s.output === undefined ? null : s.direction === 'out' && typeof s.output === 'string' ? s.output : screenedText(s.output);
@@ -707,9 +761,41 @@ export function screeningJson(s: Screening): ScreeningJson {
     failed: s.failed,
     chunks: s.chunks,
     flaggedChunk: s.flaggedChunk,
-    chunkVerdicts: s.chunkVerdicts,
     text,
     ranges,
+    ...relocated(screeningQuoteJson(s), s.chunkVerdicts, text, ranges, s.flaggedChunk),
+  };
+}
+
+/**
+ * The quotes' offsets in `text` as served. Offsets are stored against the text the screener read,
+ * but jsonb reorders an object's keys, so a stored object output can serialize differently: every
+ * quote is looked up again in its chunk of the served text (findQuote), keeping what was stored
+ * when there is no text.
+ */
+function relocated(q: ScreeningQuoteJson, chunks: ChunkVerdict[], text: string | null, ranges: [number, number][], flaggedChunk: number | null): ScreeningQuoteJson & { chunkVerdicts: ChunkVerdict[] } {
+  if (text === null) return { ...q, chunkVerdicts: chunks };
+  const find = (quote: string, i: number) => {
+    const [a, b] = ranges[i] ?? [0, text.length];
+    return findQuote(text, a, b, quote);
+  };
+  const check = (v: CheckVerdict, i: number): CheckVerdict => {
+    if (v.quoteAt === undefined || !v.quote) return v;
+    const { quoteAt: _a, quoteLength: _l, ...rest } = v;
+    const m = find(v.quote, i);
+    return m ? { ...rest, quoteAt: m.at, quoteLength: m.length } : rest;
+  };
+  const top = <T extends { quote: string | null; quoteAt: number | null; quoteLength: number | null }>(v: T, i: number): T => {
+    if (v.quoteAt === null || !v.quote) return v;
+    const m = find(v.quote, i);
+    return { ...v, quoteAt: m?.at ?? null, quoteLength: m?.length ?? null };
+  };
+  // The reported chunk: the flagged one, or (overruled) the first the screener flagged.
+  const reported = flaggedChunk !== null ? flaggedChunk - 1 : chunks.findIndex((c) => c.second);
+  return {
+    ...top(q, reported),
+    second: q.second ? top(q.second, reported) : null,
+    chunkVerdicts: chunks.map((c, i) => ({ ...check(c, i), ...(c.second ? { second: check(c.second, i) } : {}) })),
   };
 }
 

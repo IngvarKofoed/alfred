@@ -559,6 +559,16 @@ pre.file-preview { background: var(--bg); border-radius: var(--r-sm); padding: 0
 .ap-flagged .reason { margin: 0; padding: 0.5rem 0.7rem; border-left: 2px solid var(--danger); background: color-mix(in srgb, var(--danger) 6%, transparent); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
 .ap-flagged .reason small { display: block; color: var(--muted); font-size: 0.75rem; margin-bottom: 0.1rem; }
 .ap-flagged pre mark { background: color-mix(in srgb, var(--danger) 22%, transparent); color: var(--text); border-radius: 3px; padding: 0 1px; }
+.verdict-body pre mark.quote, .ap-flagged pre mark.quote { background: color-mix(in srgb, var(--danger) 30%, transparent); box-shadow: 0 -1px 0 var(--danger) inset; font-weight: 600; }
+.quote-note { color: var(--muted); font-size: 0.8rem; margin: 0.25rem 0 0; }
+.verdict-lines { display: flex; flex-direction: column; gap: 0.35rem; }
+.verdict-lines p, .verdict-lines .vline { margin: 0; overflow-wrap: anywhere; }
+.verdict-lines .vline.flag strong { color: var(--danger); }
+.verdict-lines .vline.pass strong { color: var(--ok); }
+.verdict-lines .vline.failed strong { color: var(--muted); }
+.verdict-lines .both-failed { color: var(--danger); font-weight: 600; }
+.verdict-quote { margin: 0.15rem 0 0; padding: 0 0 0 0.6rem; border-left: 2px solid var(--border); color: var(--muted); font-size: 0.85em; font-style: italic; }
+.screening-settings .second-opinion { margin-top: 0.25rem; }
 .ap-flagged .chunk-note { color: var(--muted); font-size: 0.8rem; margin: -0.35rem 0 0; }
 
 .screen-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1.4rem; }

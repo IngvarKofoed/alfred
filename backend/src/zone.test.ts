@@ -138,7 +138,7 @@ sc.screenerOverride.fn = () =>
       screenerPrompts.push(text);
       const v = screenerFn(text);
       return {
-        content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify(v) }],
+        content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify({ quote: '', ...v }) }],
         finishReason: { unified: 'stop' as const, raw: 'stop' },
         usage: {
           inputTokens: { total: 100, noCache: 100, cacheRead: undefined, cacheWrite: undefined },

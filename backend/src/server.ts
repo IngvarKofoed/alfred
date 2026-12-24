@@ -99,6 +99,10 @@ const agentInput = z.object({
   screenerModel: z.string().min(1).nullable().default(null),
   /** Screen outgoing: only with screening. */
   screenOutgoing: z.boolean().default(false),
+  /** The second opinion on every flag; all null is Default (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md). */
+  secondProvider: z.string().min(1).nullable().default(null),
+  secondModel: z.string().min(1).nullable().default(null),
+  secondLevel: z.string().min(1).nullable().default(null),
   /** The tile's look; null is the letter and the hashed colour (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
   icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable().default(null),
   hue: z.number().int().min(0).max(359).nullable().default(null),
@@ -116,6 +120,9 @@ const agentPatch = agentInput
     screenerProvider: z.string().min(1).nullable(),
     screenerModel: z.string().min(1).nullable(),
     screenOutgoing: z.boolean(),
+    secondProvider: z.string().min(1).nullable(),
+    secondModel: z.string().min(1).nullable(),
+    secondLevel: z.string().min(1).nullable(),
     icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable(),
     hue: z.number().int().min(0).max(359).nullable(),
   })

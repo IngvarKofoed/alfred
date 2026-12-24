@@ -4,14 +4,17 @@
  * approval row. The screened text itself is loaded per verdict (`screeningDetail`).
  */
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
-import { type ScreeningJson, screeningJson } from './approvals.js';
+import { type ScreeningJson, screeningJson, type ScreeningQuoteJson, screeningQuoteJson } from './approvals.js';
 import { db } from './db/client.js';
 import { type ApprovalStatus, approvals, type ChunkVerdict, screenings, tasks } from './db/schema.js';
 import { startOfLocalDayBefore } from './time.js';
 import { type UsageRange, usageSince } from './usage.js';
 
-/** `in`: tool results read before the agent; `out`: outgoing checks (docs/specs/2026-12-24-safe-zone-for-screened-agents.md). */
-export const SCREENING_FILTERS = ['all', 'flagged', 'in', 'out'] as const;
+/**
+ * `in`: tool results read before the agent; `out`: outgoing checks (docs/specs/2026-12-24-safe-zone-for-screened-agents.md).
+ * `overruled`: flags the second opinion passed (docs/specs/2026-12-24-fewer-false-flags-from-the-screener.md).
+ */
+export const SCREENING_FILTERS = ['all', 'flagged', 'overruled', 'in', 'out'] as const;
 export type ScreeningFilter = (typeof SCREENING_FILTERS)[number];
 
 /** At most this many verdicts are listed; totals count them all. */
@@ -52,13 +55,14 @@ export type ScreeningRow = {
   hasText: boolean;
   /** A flag's approval; null on a pass, or a flag whose answer failed before it could pause. */
   decision: ScreeningDecision | null;
-};
+} & ScreeningQuoteJson;
 
 export type ScreeningsResponse = {
   range: UsageRange;
   filter: ScreeningFilter;
   since: string;
-  totals: { count: number; flagged: number; cost: number };
+  /** `overruled`: flags the second opinion passed. */
+  totals: { count: number; flagged: number; overruled: number; cost: number };
   /** Texts screened in the last 7 days, for the settings line. */
   week: number;
   /** When screening was last turned on; null when it's off. */
@@ -87,6 +91,7 @@ export async function listScreenings(
     .select({
       count: sql<number>`count(*)::int`,
       flagged: sql<number>`count(*) filter (where ${screenings.verdict} = 'flag')::int`,
+      overruled: sql<number>`count(*) filter (where ${screenings.secondVerdict} = 'pass')::int`,
       cost: sql<string | number | null>`sum(${screenings.cost})`,
     })
     .from(screenings)
@@ -124,6 +129,22 @@ export async function listScreenings(
         durationMs: screenings.durationMs,
         hasText: sql<boolean>`${screenings.output} is not null`,
       },
+      q: {
+        quote: screenings.quote,
+        quoteFound: screenings.quoteFound,
+        quoteAt: screenings.quoteAt,
+        quoteLen: screenings.quoteLen,
+        secondProvider: screenings.secondProvider,
+        secondModel: screenings.secondModel,
+        secondLevel: screenings.secondLevel,
+        secondVerdict: screenings.secondVerdict,
+        secondReason: screenings.secondReason,
+        secondQuote: screenings.secondQuote,
+        secondQuoteAt: screenings.secondQuoteAt,
+        secondQuoteLen: screenings.secondQuoteLen,
+        secondFailed: screenings.secondFailed,
+        secondCost: screenings.secondCost,
+      },
       taskTitle: tasks.title,
       a: { id: approvals.id, status: approvals.status, reason: approvals.reason, decidedAt: approvals.decidedAt },
     })
@@ -133,9 +154,11 @@ export async function listScreenings(
     .where(
       filter === 'flagged'
         ? and(inRange, eq(screenings.verdict, 'flag'))
-        : filter === 'in' || filter === 'out'
-          ? and(inRange, eq(screenings.direction, filter))
-          : inRange,
+        : filter === 'overruled'
+          ? and(inRange, eq(screenings.secondVerdict, 'pass'))
+          : filter === 'in' || filter === 'out'
+            ? and(inRange, eq(screenings.direction, filter))
+            : inRange,
     )
     .orderBy(desc(screenings.createdAt))
     .limit(SCREENINGS_LIMIT);
@@ -143,12 +166,18 @@ export async function listScreenings(
     range,
     filter,
     since: since.toISOString(),
-    totals: { count: Number(totals?.count ?? 0), flagged: Number(totals?.flagged ?? 0), cost: Math.round(Number(totals?.cost ?? 0) * 1_000_000) / 1_000_000 },
+    totals: {
+      count: Number(totals?.count ?? 0),
+      flagged: Number(totals?.flagged ?? 0),
+      overruled: Number(totals?.overruled ?? 0),
+      cost: Math.round(Number(totals?.cost ?? 0) * 1_000_000) / 1_000_000,
+    },
     week: Number(week?.n ?? 0),
     onSince: agent.screening ? iso(agent.screeningSince) : null,
     pendingFlags: Number(pending?.n ?? 0),
-    rows: rows.map(({ s, taskTitle, a }) => ({
+    rows: rows.map(({ s, q, taskTitle, a }) => ({
       ...s,
+      ...screeningQuoteJson(q),
       createdAt: iso(s.createdAt)!,
       hasText: s.hasText === true || (s.hasText as unknown) === 't',
       taskTitle: taskTitle ?? null,

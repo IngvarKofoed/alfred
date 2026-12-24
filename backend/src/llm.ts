@@ -46,7 +46,7 @@ export const DEFAULT_CONTEXT_WINDOW = 128_000;
 const modelsFile = process.env.MODELS_FILE ?? resolve(import.meta.dirname, '../../config/models.json');
 const modelsConfig = JSON.parse(readFileSync(modelsFile, 'utf8')) as ModelsFile;
 
-function isProvider(p: string): p is ProviderId {
+export function isProvider(p: string): p is ProviderId {
   return Object.hasOwn(providers, p);
 }
 
