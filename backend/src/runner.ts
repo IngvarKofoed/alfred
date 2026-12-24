@@ -3,6 +3,7 @@
  * the `streamText` call with the shared preamble, the step cap, and the AnswerCollector that
  * turns the stream into display parts, text, sources, usage and cost.
  */
+import { randomUUID } from 'node:crypto';
 import { type LanguageModel, type LanguageModelMiddleware, type ModelMessage, stepCountIs, streamText, type ToolSet, wrapLanguageModel } from 'ai';
 import { AnswerCollector, classify, type LivePart, type Source, type StoredPart } from './activity.js';
 import { isUntrustedBrowserTool } from './browser/names.js';
@@ -13,6 +14,7 @@ import { costOf } from './cost.js';
 import type { Agent } from './db/schema.js';
 import { type Level, resolveModel } from './llm.js';
 import { effectiveRisk } from './risk.js';
+import type { ScreenContext } from './screener.js';
 import { sentStamp } from './time.js';
 
 /** Steps one answer may take (model calls, each possibly with tool calls). */
@@ -135,6 +137,13 @@ export type RunAnswerOptions = {
   computer?: { locked: () => Promise<boolean> };
   /** The agent's browser is on (docs/specs/2026-12-23-agent-browser.md): 50 steps and the preamble line. */
   browser?: boolean;
+  /**
+   * The screening experiment (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md):
+   * the tools are wrapped with `screenTools()` on this context. The guard skips results in
+   * `clean`, the stream sets the untrusted flag only for provider content, and a flag ends the
+   * answer after its step with one approval per flagged result.
+   */
+  screen?: ScreenContext;
 };
 
 export type PendingApproval = {
@@ -145,6 +154,8 @@ export type PendingApproval = {
   /** A connector's card (docs/specs/2026-12-23-connectors.md). */
   summary?: string;
   details?: Record<string, string>;
+  /** A result the screener flagged (the call already ran); deciding rewrites its result. */
+  screeningId?: string;
 };
 
 /** A gated call a connector refused before asking; it never paused. */
@@ -205,14 +216,45 @@ const isWebTool = (name: unknown) => {
  * after a search in the same response already sees the flag. A connector result in the prompt
  * sets the flags its connector declares (the connector tools also set them as they return).
  */
-export function webContentGuard(state: { seen: boolean }, priv?: { seen: boolean }, connector?: { seen: boolean }): LanguageModelMiddleware {
+export function webContentGuard(
+  state: { seen: boolean },
+  priv?: { seen: boolean },
+  connector?: { seen: boolean },
+  screen?: Pick<ScreenContext, 'clean' | 'passedPrivate' | 'unscreened'>,
+): LanguageModelMiddleware {
+  /**
+   * Screened answers: unscreened provider content reached the answer. Later passes no longer count
+   * as clean, and passed connector results already in it count as they do today, at once, so the
+   * same step's calls are gated too.
+   */
+  const unscreened = () => {
+    if (!screen) return;
+    screen.unscreened.seen = true;
+    for (const [id, toolName] of screen.passedPrivate) {
+      screen.clean.delete(id);
+      const c = connectorOfTool(toolName);
+      if (c?.untrusted) state.seen = true;
+      if (c?.private && priv) priv.seen = true;
+      if (connector) connector.seen = true;
+    }
+    screen.passedPrivate.clear();
+  };
   return {
     specificationVersion: 'v4',
     wrapStream: async ({ doStream, params }) => {
+      if (screen) {
+        // A provider-executed result in the prompt (it sits in an assistant message) is unscreened.
+        for (const m of params.prompt as { role: string; content: unknown }[]) {
+          if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+          if ((m.content as { type?: string }[]).some((p) => p.type === 'tool-result')) unscreened();
+        }
+      }
       for (const m of params.prompt as { role: string; content: unknown }[]) {
         if (!Array.isArray(m.content)) continue;
-        for (const p of m.content as { type?: string; toolName?: unknown }[]) {
+        for (const p of m.content as { type?: string; toolName?: unknown; toolCallId?: unknown }[]) {
           if (p.type !== 'tool-result') continue;
+          // Passed by the screener, or withheld by the user: sets no flags.
+          if (screen && typeof p.toolCallId === 'string' && screen.clean.has(p.toolCallId)) continue;
           if (isWebTool(p.toolName) || isUntrustedWorkspaceTool(p.toolName) || isUntrustedBrowserTool(p.toolName)) state.seen = true;
           const c = typeof p.toolName === 'string' ? connectorOfTool(p.toolName) : undefined;
           if (c?.untrusted) state.seen = true;
@@ -226,8 +268,16 @@ export function webContentGuard(state: { seen: boolean }, priv?: { seen: boolean
         stream: r.stream.pipeThrough(
           new TransformStream({
             transform(chunk, controller) {
-              const c = chunk as { type: string; toolName?: unknown };
-              if (c.type === 'source' || ((c.type === 'tool-result' || c.type === 'tool-call') && isWebTool(c.toolName))) {
+              const c = chunk as { type: string; toolName?: unknown; providerExecuted?: unknown };
+              if (screen) {
+                // Tools Alfred runs are screened when they return; only content the provider
+                // fetched itself (a source, its own search or page read) is unscreened.
+                const provider = c.type === 'tool-result' || (c.type === 'tool-call' && c.providerExecuted === true);
+                if (c.type === 'source' || (provider && isWebTool(c.toolName))) {
+                  state.seen = true;
+                  unscreened();
+                }
+              } else if (c.type === 'source' || ((c.type === 'tool-result' || c.type === 'tool-call') && isWebTool(c.toolName))) {
                 state.seen = true;
               }
               controller.enqueue(chunk);
@@ -248,6 +298,8 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
   const prior = opts.priorSteps ?? 0;
   const maxSteps = maxStepsFor(Boolean(opts.computer), Boolean(opts.browser));
   const mode = opts.approval ?? 'ask';
+  // The memory flush can't ask: a flagged result is withheld at once.
+  if (opts.screen && mode === 'deny') opts.screen.deny = true;
 
   const priv = opts.priv;
   const untrusted = opts.untrusted;
@@ -272,7 +324,7 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
 
   const result = streamText({
     model: untrusted
-      ? wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]['model'], middleware: webContentGuard(untrusted, priv, opts.connectorSeen) })
+      ? wrapLanguageModel({ model: model as Parameters<typeof wrapLanguageModel>[0]['model'], middleware: webContentGuard(untrusted, priv, opts.connectorSeen, opts.screen) })
       : (model as LanguageModel),
     system,
     messages: opts.messages,
@@ -310,7 +362,9 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
       return 'user-approval';
     },
     // The cap counts the steps taken before a pause, so it applies to the whole answer.
-    stopWhen: stepCountIs(Math.max(1, maxSteps - prior)),
+    stopWhen: opts.screen
+      ? [stepCountIs(Math.max(1, maxSteps - prior)), () => (opts.screen?.flagged.size ?? 0) > 0]
+      : stepCountIs(Math.max(1, maxSteps - prior)),
     prepareStep: ({ stepNumber }) => {
       if (!tools) return undefined;
       // The last allowed step may not use tools, so the answer always ends with text.
@@ -332,6 +386,7 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
     const collector = new AnswerCollector(agent.provider, (part) => opts.onPart?.(part), opts.initialParts, {
       card: (id) => cards.get(id),
       refusal: (id) => refusals.get(id),
+      ...(opts.screen ? { screened: (id: string) => opts.screen?.verdicts.get(id) } : {}),
     });
     const pending: PendingApproval[] = [];
     const refused: RefusedCall[] = [];
@@ -381,6 +436,25 @@ export function runAnswer(opts: RunAnswerOptions): RunningAnswer {
       error ??= errorText(err);
     }
     stopped ||= signal.aborted;
+    // Flagged results: one approval each, saved and pushed like any other by the caller.
+    // Only when the answer can pause: a stopped or failed answer never showed the result to anyone.
+    for (const [toolCallId, f] of !stopped && !error ? (opts.screen?.flagged ?? []) : []) {
+      const p: PendingApproval = {
+        approvalId: randomUUID(),
+        toolCallId,
+        toolName: f.toolName,
+        input: f.input,
+        screeningId: f.screeningId,
+        summary: `Flagged by the screener: ${f.source}`,
+        details: { Source: f.source, "Screener's reason": f.reason },
+      };
+      pending.push(p);
+      collector.addApproval({
+        type: 'data-approval',
+        id: p.approvalId,
+        data: { approvalId: p.approvalId, toolName: p.toolName, input: p.input, summary: p.summary!, details: p.details, status: 'pending', screeningId: f.screeningId },
+      });
+    }
     if (stopped || error) collector.finishRunning(stopped ? 'Stopped.' : 'Failed.');
     let responseMessages: ModelMessage[] = [];
     if (!stopped && !error) {

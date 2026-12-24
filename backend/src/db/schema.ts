@@ -30,6 +30,15 @@ export const agents = pgTable('agents', {
    * Stricter only (docs/specs/2026-12-22-tool-risk-and-approvals.md).
    */
   toolRisk: jsonb('tool_risk').$type<Record<string, RiskLevel>>().notNull().default({}),
+  /**
+   * The screening experiment (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md):
+   * a separate model reads untrusted tool results first. The screener runs at the model's default level.
+   */
+  screening: boolean('screening').notNull().default(false),
+  screenerProvider: text('screener_provider'),
+  screenerModel: text('screener_model'),
+  /** When screening was last turned on (settings: "On since <date>"). */
+  screeningSince: timestamp('screening_since', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -246,6 +255,8 @@ export type PausedSnapshot = {
   untrustedSeen: boolean;
   /** The answer had received private connector data: web tools stay locked down (docs/specs/2026-12-23-connectors.md). */
   privateSeen?: boolean;
+  /** Screened answers: unscreened provider content (web search, url_context, a source) had reached it. */
+  unscreenedSeen?: boolean;
   /** Chat: a result of an untrusted or private connector was read; create_task and update_task stay gated. */
   connectorSeen?: boolean;
   /** The connections whose tools the answer had, so a resume defines the same tools. */
@@ -319,6 +330,8 @@ export const approvals = pgTable(
       .notNull()
       .default('pending'),
     reason: text('reason'),
+    /** A result the screener flagged: the call already ran, and deciding rewrites its result. */
+    screeningId: uuid('screening_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
   },
@@ -445,6 +458,50 @@ export const shownFiles = pgTable(
   (t) => [index('shown_files_agent_idx').on(t.agentId)],
 );
 
+export type ScreeningVerdict = 'pass' | 'flag';
+export type ChunkVerdict = { verdict: ScreeningVerdict; reason: string; failed?: boolean };
+
+/**
+ * One untrusted tool result the screener read (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md):
+ * the verdict log and the screener's cost record. `output` is what the tool returned; it's kept on
+ * flags (the resume needs it) and cleared on passes after 30 days.
+ */
+export const screenings = pgTable(
+  'screenings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['chat', 'task'] }).notNull(),
+    messageId: text('message_id'),
+    taskId: uuid('task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    taskRunId: uuid('task_run_id'),
+    toolCallId: text('tool_call_id').notNull(),
+    toolName: text('tool_name').notNull(),
+    /** The call's summarize() line. */
+    source: text('source').notNull(),
+    verdict: text('verdict', { enum: ['pass', 'flag'] }).notNull(),
+    reason: text('reason').notNull().default(''),
+    /** The flag came from a failure (timeout, provider error, missing key, unparseable answer). */
+    failed: boolean('failed').notNull().default(false),
+    chunks: integer('chunks').notNull().default(1),
+    /** 1-based; null on a pass. */
+    flaggedChunk: integer('flagged_chunk'),
+    chunkVerdicts: jsonb('chunk_verdicts').$type<ChunkVerdict[]>().notNull().default([]),
+    output: jsonb('output'),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    cost: numeric('cost', { precision: 12, scale: 6, mode: 'number' }),
+    durationMs: integer('duration_ms'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('screenings_agent_created_idx').on(t.agentId, t.createdAt), index('screenings_tool_call_idx').on(t.toolCallId)],
+);
+
+export type Screening = typeof screenings.$inferSelect;
 export type Agent = typeof agents.$inferSelect;
 export type AgentComputer = typeof agentComputers.$inferSelect;
 export type AgentBrowser = typeof agentBrowsers.$inferSelect;

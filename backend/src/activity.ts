@@ -56,6 +56,11 @@ export type Activity = {
   summaryId?: string;
   state: 'running' | 'done' | 'error';
   error?: string;
+  /**
+   * The screening experiment (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md):
+   * the screener's verdict on this call's result, or `withheld` after the user rejected a flag.
+   */
+  screened?: 'passed' | 'flagged' | 'withheld';
 };
 
 export type Source = { url: string; title?: string };
@@ -70,12 +75,16 @@ export type ApprovalPartData = {
   details?: Record<string, string> | null;
   status: ApprovalStatus;
   reason?: string | null;
+  /** A result the screener flagged: the card loads it from `GET /api/agents/:id/screenings/:screeningId`. */
+  screeningId?: string;
 };
 
 /** What the gate decided about a call before asking: a connector's card, or its refusal. */
 export type CallNotes = {
   card: (toolCallId: string) => { summary: string; details?: Record<string, string> } | undefined;
   refusal: (toolCallId: string) => string | undefined;
+  /** The screener's verdict on a call's result, when it was screened. */
+  screened?: (toolCallId: string) => 'passed' | 'flagged' | undefined;
 };
 
 export type ActivityPart = { type: 'data-activity'; id: string; data: Activity };
@@ -208,6 +217,20 @@ export class AnswerCollector {
   }
 
   add(part: TextStreamPart<ToolSet>): void {
+    this.addPart(part);
+    if (part.type !== 'tool-result') return;
+    const screened = this.notes?.screened?.(part.toolCallId);
+    const row = screened && this.activities.get(part.toolCallId);
+    if (row) this.upsert(part.toolCallId, { ...row.data, screened });
+  }
+
+  /** Adds an approval request that didn't come from the stream (a flagged result). */
+  addApproval(p: ApprovalPart): void {
+    this.parts.push(p);
+    this.emit(p);
+  }
+
+  private addPart(part: TextStreamPart<ToolSet>): void {
     switch (part.type) {
       case 'text-start':
       case 'reasoning-start': {

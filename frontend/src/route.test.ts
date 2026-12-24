@@ -26,3 +26,8 @@ test('the other forms still parse', () => {
   assert.deepEqual(parseRoute('#/agents/a1'), { view: 'chat', id: 'a1' });
   assert.deepEqual(parseRoute('#/a/a1/browser'), { view: 'browser', id: 'a1' });
 });
+
+test('#/a/<id>/screening is the Screening view', () => {
+  assert.deepEqual(parseRoute('#/a/a1/screening'), { view: 'screening', id: 'a1' });
+  assert.deepEqual(parseRoute('#/agents/a1/screening/x'), { view: 'screening', id: 'a1' });
+});

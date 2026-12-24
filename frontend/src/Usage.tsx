@@ -104,9 +104,9 @@ export function Usage({ providers }: { providers: ProviderOption[] }) {
                   {a.rows.map((r) => {
                     const ended = r.kind === 'task' && r.status !== 'active' && r.status !== 'paused';
                     return (
-                      <tr key={r.kind === 'chat' ? 'chat' : r.taskId}>
+                      <tr key={r.kind === 'task' ? r.taskId : r.kind} className={r.kind === 'screening' ? 'screening-row' : undefined}>
                         <td>
-                          {r.kind === 'chat' ? 'Chat' : r.title}
+                          {r.kind === 'chat' ? 'Chat' : r.kind === 'screening' ? 'Screening' : r.title}
                           {ended && r.kind === 'task' && <span className="ended"> · {r.status}</span>}
                           <span className="sub">
                             {tokens(r.inputTokens)} in · {tokens(r.outputTokens)} out
@@ -125,7 +125,7 @@ export function Usage({ providers }: { providers: ProviderOption[] }) {
             </article>
           ))}
           <p className="usage-note">
-            Chat includes answers, the memory flush and summaries. Costs come from the prices in config/models.json; provider
+            Chat includes answers, the memory flush and summaries. Screening is the cost of the screener model (experiment). Costs come from the prices in config/models.json; provider
             search fees aren't included.
           </p>
         </>

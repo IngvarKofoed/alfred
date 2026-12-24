@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { agentViews, type AgentView, type AgentViewItem } from './agentViews';
-import { modelName, type Agent, type ProviderOption } from './api';
+import { api, modelName, type Agent, type ProviderOption } from './api';
 import { useBrowserState } from './browserState';
 import {
   BackIcon,
@@ -9,11 +9,13 @@ import {
   ChevronDownIcon,
   ChevronIcon,
   MemoryIcon,
+  ApprovalsIcon,
   SettingsIcon,
   TasksIcon,
 } from './icons';
 import { levelLabel } from './ModelPicker';
 import { Monogram } from './Monogram';
+import { useRefresh } from './refresh';
 
 /** The phone layout; the same breakpoint as @media (max-width: 720px) in styles.css. */
 const NARROW = '(max-width: 720px)';
@@ -23,12 +25,13 @@ const ICONS: Record<AgentView, ComponentType<{ className?: string }>> = {
   tasks: TasksIcon,
   memory: MemoryIcon,
   browser: BrowserIcon,
+  screening: ApprovalsIcon,
   settings: SettingsIcon,
 };
 
-function Count({ n }: { n?: number }) {
+function Count({ n, label, hot }: { n?: number; label?: string; hot?: boolean }) {
   return n ? (
-    <span className="count" aria-label={`${n} active`}>
+    <span className={hot ? 'count hot' : 'count'} aria-label={label ?? `${n} active`}>
       {n}
     </span>
   ) : null;
@@ -55,7 +58,19 @@ export function AgentHeader({
   useEffect(() => {
     void refresh();
   }, [view, refresh]);
-  const views = agentViews(agent, activeTasks, !!state?.enabled, view);
+  // Flags waiting for a decision, for the Screening tab's badge.
+  const [pendingFlags, setPendingFlags] = useState(0);
+  const watching = agent.screening || view === 'screening';
+  const loadFlags = useCallback(() => {
+    if (!watching) return setPendingFlags(0);
+    api.screenings(agent.id, 'today', 'flagged').then(
+      (r) => setPendingFlags(r.pendingFlags),
+      () => undefined,
+    );
+  }, [agent.id, watching]);
+  useEffect(loadFlags, [loadFlags, view]);
+  useRefresh(loadFlags);
+  const views = agentViews(agent, activeTasks, !!state?.enabled, view, { on: agent.screening, pendingFlags });
   const current = views.find((v) => v.current);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -84,11 +99,11 @@ export function AgentHeader({
             className="viewbtn"
             aria-haspopup="dialog"
             aria-expanded={menuOpen}
-            aria-label={`View: ${current.label}${current.count ? `, ${current.count} active` : ''}. Choose another view`}
+            aria-label={`View: ${current.label}${current.count ? `, ${current.countLabel ?? `${current.count} active`}` : ''}. Choose another view`}
             onClick={() => setMenuOpen(true)}
           >
             {current.label}
-            <Count n={current.count} />
+            <Count n={current.count} label={current.countLabel} hot={current.view === 'screening'} />
             <ChevronDownIcon />
           </button>
         )}
@@ -97,7 +112,7 @@ export function AgentHeader({
         {views.map((v) => (
           <a key={v.view} href={v.href} aria-current={v.current ? 'page' : undefined}>
             {v.label}
-            <Count n={v.count} />
+            <Count n={v.count} label={v.countLabel} hot={v.view === 'screening'} />
           </a>
         ))}
       </nav>
@@ -160,7 +175,7 @@ function ViewMenu({ agent, views, onClose }: { agent: Agent; views: AgentViewIte
               <a key={v.view} href={v.href} aria-current={v.current ? 'page' : undefined} onClick={onClose}>
                 <Icon />
                 {v.label}
-                <Count n={v.count} />
+                <Count n={v.count} label={v.countLabel} hot={v.view === 'screening'} />
               </a>
             );
           })}

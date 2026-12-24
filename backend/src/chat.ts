@@ -31,6 +31,7 @@ import { historyTools } from './historySearch.js';
 import { contextWindowFor, resolveModel, taskSupport } from './llm.js';
 import { memoryPrompt, memoryTool, WEB_WRITE_BLOCK } from './memory.js';
 import { answerError, errorText, isPaused, maxStepsFor, mergeTools, runAnswer } from './runner.js';
+import { newScreenContext, type ScreenContext, screenerOf, screenTools } from './screener.js';
 import { chatTaskTools, openTasks, tasksPrompt } from './taskTools.js';
 import { canMixTools, toolsFor } from './tools.js';
 
@@ -73,14 +74,19 @@ export function chatTools(
   connectorSeen: { seen: boolean } = { seen: false },
   computer = false,
   browser = false,
+  screen?: ScreenContext,
 ) {
   const support = taskSupport(agent.provider, agent.model);
   const flags: ContentFlags = { untrusted, priv, connector: connectorSeen };
-  return mergeTools(
+  // Screened answers (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): the tools'
+  // own result marks go nowhere; the content guard sets the flags from what wasn't passed. The
+  // workspace keeps the real priv, since its lock is about where private data went, not about text.
+  const off = () => ({ seen: false });
+  const tools = mergeTools(
     toolsFor(agent),
-    connectorTools(agent.id, pinned, flags),
-    computer ? workspaceTools(agent.id, { untrusted, priv }, { show: true }) : undefined,
-    browser ? browserTools(agent, { untrusted, priv }, { source: 'chat' }) : undefined,
+    connectorTools(agent.id, pinned, screen ? { untrusted: off(), priv: off(), connector: off() } : flags),
+    computer ? workspaceTools(agent.id, { untrusted: screen ? off() : untrusted, priv }, { show: true }) : undefined,
+    browser ? browserTools(agent, { untrusted: screen ? off() : untrusted, priv }, { source: 'chat' }) : undefined,
     support.ok
       ? chatTaskTools(agent, {
           stopRun: (id) => deps.stopRun(id),
@@ -102,6 +108,7 @@ export function chatTools(
       : undefined,
     hasMemoryTools(agent) ? historyTools(agent.id) : undefined,
   );
+  return screen ? screenTools(tools, screen) : tools;
 }
 
 export type ChatWriter = { write: (chunk: UIMessageChunk<Record<string, unknown>, ChatDataTypes>) => void };
@@ -184,7 +191,9 @@ export async function chatAnswer(
   const connectorSeen = { seen: false };
   const computer = await computerOn(agent);
   const browser = await browserOn(agent);
-  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen, computer, browser);
+  const screener = screenerOf(agent);
+  const screen = screener ? newScreenContext(screener, { agentId: agent.id, kind: 'chat', messageId: assistantId }) : undefined;
+  const tools = chatTools(agent, assistantId, untrusted, priv, pinned, connectorSeen, computer, browser, screen);
 
   const answer = runAnswer({
     agent,
@@ -200,6 +209,7 @@ export async function chatAnswer(
     connectorSeen,
     computer: computer ? workspaceGate(agent.id) : undefined,
     browser,
+    screen,
     onPart: (part) => writer.write({ ...part }),
     log,
   });
@@ -259,6 +269,7 @@ export async function chatAnswer(
           webAccess: agent.webAccess,
           untrustedSeen: untrusted.seen,
           privateSeen: priv.seen,
+          ...(screen ? { unscreenedSeen: screen.unscreened.seen } : {}),
           connectorSeen: connectorSeen.seen,
           connections: pinned,
           computer,
@@ -360,6 +371,9 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
   // The computer it paused with: its tools fail cleanly when it was turned off meanwhile.
   const computer = s.computer ?? false;
   const browser = s.browser ?? false;
+  // Screening follows the agent's setting now; clean is seeded from the screenings in continueAnswer.
+  const screener = screenerOf(agent);
+  const screen = screener ? newScreenContext(screener, { agentId: agent.id, kind: 'chat', messageId }) : undefined;
   const tools = chatTools(
     { id: agent.id, name: agent.name, provider: s.provider, model: s.model, webAccess: s.webAccess },
     messageId,
@@ -369,6 +383,7 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
     connectorSeen,
     computer,
     browser,
+    screen,
   );
   const log = deps.log;
 
@@ -384,6 +399,7 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       connectorSeen,
       computer: computer ? workspaceGate(agent.id) : undefined,
       browser,
+      screen,
       signal: controller.signal,
       log,
     });
@@ -420,7 +436,13 @@ async function continuePaused(paused: PausedAnswer, agent: Agent, controller: Ab
       ...totals,
       contextTokens: paused.contextTokens,
       steps: paused.steps + o.steps,
-      snapshot: { ...s, untrustedSeen: untrusted.seen, privateSeen: priv.seen, connectorSeen: connectorSeen.seen },
+      snapshot: {
+        ...s,
+        untrustedSeen: untrusted.seen,
+        privateSeen: priv.seen,
+        connectorSeen: connectorSeen.seen,
+        ...(screen ? { unscreenedSeen: screen.unscreened.seen } : {}),
+      },
       pending: o.pending,
       replaceId: paused.id,
       log,

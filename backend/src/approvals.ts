@@ -5,7 +5,7 @@
  * scheduler register how they continue their own kind of answer (`setResumer`).
  */
 import type { ModelMessage, ToolSet } from 'ai';
-import { and, desc, eq, gte, inArray, isNotNull, lt, ne, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, type SQL, sql } from 'drizzle-orm';
 import type { ApprovalPart, LivePart, StoredPart } from './activity.js';
 import { db } from './db/client.js';
 import {
@@ -18,6 +18,8 @@ import {
   type PausedAnswer,
   pausedAnswers,
   type PausedSnapshot,
+  type Screening,
+  screenings,
   taskRuns,
   tasks,
 } from './db/schema.js';
@@ -26,6 +28,7 @@ import { sendPush } from './notify.js';
 import { summarize } from './risk.js';
 import type { Describer } from './connectors/connections.js';
 import { type PendingApproval, type RefusedCall, type RunningAnswer, runAnswer } from './runner.js';
+import { chunkRanges, type ScreenContext, screenedText, seedClean, toolResultIds, WITHHELD_TEXT } from './screener.js';
 
 /** Pending approvals older than this expire, as rejected. */
 export const APPROVAL_TTL_MS = 24 * 60 * 60_000;
@@ -194,6 +197,7 @@ export async function savePause(input: PauseInput): Promise<PausedAnswer> {
         input: (p.input ?? null) as never,
         summary: p.summary ?? summarize(p.toolName, p.input),
         details: p.details ?? null,
+        screeningId: p.screeningId ?? null,
       })),
     );
     return row!;
@@ -301,6 +305,11 @@ export function cancelNote(toolName: string): string {
   return `[The tool call ${toolName} was cancelled while waiting for approval and did not run.]`;
 }
 
+/** A cancelled screening approval: the call ran, but its result never reached the agent. */
+export function screeningCancelNote(toolName: string): string {
+  return `[The result of ${toolName} was held back by the screener and never reached the agent.]`;
+}
+
 /**
  * Closes a paused answer as it stands: its approvals that haven't run (pending or approved)
  * become cancelled, and the row is deleted. Returns the cancelled approvals. The chat message
@@ -317,7 +326,7 @@ export async function cancelPaused(paused: Pick<PausedAnswer, 'id' | 'kind' | 'm
   if (paused.kind === 'chat' && paused.messageId) {
     const [m] = await db.select().from(messages).where(eq(messages.id, paused.messageId));
     if (m) {
-      const notes = cancelled.map((a) => cancelNote(a.toolName)).join('\n');
+      const notes = cancelled.map((a) => (a.screeningId ? screeningCancelNote(a.toolName) : cancelNote(a.toolName))).join('\n');
       await db
         .update(messages)
         .set({
@@ -450,7 +459,8 @@ export function guardTools(tools: ToolSet | undefined, pausedAnswerId: string): 
         const [row] = await db
           .select()
           .from(approvals)
-          .where(and(eq(approvals.pausedAnswerId, pausedAnswerId), eq(approvals.toolCallId, options.toolCallId)));
+          // Screening approvals are about a result, not a call: they never gate a run.
+          .where(and(eq(approvals.pausedAnswerId, pausedAnswerId), eq(approvals.toolCallId, options.toolCallId), isNull(approvals.screeningId)));
         if (!row) return exec(input, options);
         const now = new Date();
         const [claimed] = await setStatus(and(eq(approvals.id, row.id), eq(approvals.status, 'approved')), 'executing', undefined, now);
@@ -484,6 +494,11 @@ export type ContinueOptions = {
   computer?: { locked: () => Promise<boolean> };
   /** The answer had the browser (docs/specs/2026-12-23-agent-browser.md). */
   browser?: boolean;
+  /**
+   * Screened agents (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): `clean`
+   * is seeded here from the screenings rows of the results in the prompt and the withheld flags.
+   */
+  screen?: ScreenContext;
   signal: AbortSignal;
   onPart?: (part: LivePart) => void;
   log?: Log;
@@ -507,7 +522,16 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
   const ids = openApprovalIds(paused.messages);
   const rows = ids.length ? await db.select().from(approvals).where(inArray(approvals.id, ids)) : [];
   if (rows.some((r) => r.status === 'pending')) throw new Error('Some approvals are still pending.');
-  const prompt = withResponses(paused.messages as ModelMessage[], ids.map((id) => rows.find((r) => r.id === id) ?? { id, status: 'cancelled' as const, reason: 'missing' }));
+  const screened = await applyScreeningDecisions(paused);
+  const msgs = screened.messages;
+  if (opts.screen) {
+    const seeded = await seedClean(paused.agentId, toolResultIds(msgs), screened.withheld, s.unscreenedSeen ?? false, opts.screen.passedPrivate);
+    for (const id of seeded) opts.screen.clean.add(id);
+    opts.screen.unscreened.seen ||= s.unscreenedSeen ?? false;
+  }
+  const prompt = ids.length
+    ? withResponses(msgs, ids.map((id) => rows.find((r) => r.id === id) ?? { id, status: 'cancelled' as const, reason: 'missing' }))
+    : msgs;
   const running = runAnswer({
     agent: { provider: s.provider, model: s.model, level: s.level, webAccess: s.webAccess, instructions: '', toolRisk: opts.agent.toolRisk },
     fullSystem: s.system,
@@ -515,7 +539,7 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
     tools: guardTools(opts.tools, paused.id),
     signal: opts.signal,
     priorSteps: paused.steps,
-    initialParts: paused.parts,
+    initialParts: screened.parts,
     untrusted: opts.untrusted,
     priv: opts.priv,
     describe: opts.describe,
@@ -523,11 +547,59 @@ export async function continueAnswer(paused: PausedAnswer, opts: ContinueOptions
     connectorSeen: opts.connectorSeen,
     computer: opts.computer,
     browser: opts.browser,
+    screen: opts.screen,
     decidedCallIds: new Set(rows.map((r) => r.toolCallId)),
     onPart: opts.onPart,
     log: opts.log,
   });
+  // The approved flagged results are back in the prompt of an answer that started.
+  if (screened.approvedIds.length) await setStatus(inArray(approvals.id, screened.approvedIds), 'done', null, new Date());
   return { running, prompt };
+}
+
+/** The tool-result's output as the SDK stores it in a model message. */
+const jsonOutput = (value: unknown) => ({ type: 'json' as const, value: (value ?? null) as never });
+
+/**
+ * The decided screening approvals of a paused answer, applied to its saved messages: an approved
+ * flag gets the stored output back (and today's flags, from the guard, since it isn't clean); a
+ * rejected or expired one gets the withheld text and the user's reason, and its id is returned to
+ * go into `clean`. Returns the approved ones' ids, which become `done` once the answer has started;
+ * rejected and expired keep their status, which the Screening view shows.
+ */
+export async function applyScreeningDecisions(
+  paused: Pick<PausedAnswer, 'id' | 'messages' | 'parts'>,
+): Promise<{ messages: ModelMessage[]; parts: StoredPart[]; withheld: string[]; approvedIds: string[] }> {
+  const rows = await db
+    .select({ a: approvals, s: screenings })
+    .from(approvals)
+    .innerJoin(screenings, eq(approvals.screeningId, screenings.id))
+    .where(and(eq(approvals.pausedAnswerId, paused.id), inArray(approvals.status, ['approved', 'rejected', 'expired', 'done'])));
+  if (!rows.length) return { messages: paused.messages as ModelMessage[], parts: paused.parts, withheld: [], approvedIds: [] };
+  const outputs = new Map<string, unknown>();
+  const withheld: string[] = [];
+  for (const { a, s } of rows) {
+    if (a.status === 'approved' || a.status === 'done') outputs.set(a.toolCallId, s.output);
+    else {
+      withheld.push(a.toolCallId);
+      outputs.set(a.toolCallId, { withheld: WITHHELD_TEXT, ...(a.reason ? { reason: a.reason } : {}) });
+    }
+  }
+  const messages = (paused.messages as ModelMessage[]).map((m) => {
+    if (m.role !== 'tool') return m;
+    let changed = false;
+    const content = m.content.map((p) => {
+      if (p.type !== 'tool-result' || !outputs.has(p.toolCallId)) return p;
+      changed = true;
+      return { ...p, output: jsonOutput(outputs.get(p.toolCallId)) };
+    });
+    return changed ? ({ ...m, content } as ModelMessage) : m;
+  });
+  const parts = paused.parts.map((p) =>
+    p.type === 'data-activity' && withheld.includes(p.id) ? { ...p, data: { ...p.data, screened: 'withheld' as const } } : p,
+  );
+  const approvedIds = rows.filter(({ a }) => a.status === 'approved').map(({ a }) => a.id);
+  return { messages, parts, withheld, approvedIds };
 }
 
 // ---------------------------------------------------------------------------
@@ -598,17 +670,58 @@ export type ApprovalJson = {
   origin: { kind: 'chat'; messageId: string | null } | { kind: 'task'; taskId: string | null; taskTitle: string | null; runId: string | null };
   createdAt: Date;
   decidedAt: Date | null;
+  /** A result the screener flagged (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md). */
+  screening?: ScreeningJson;
 };
+
+/**
+ * What the card shows about a flagged (or passed) result. `text` is the result as the screener read
+ * it; `ranges` are its parts as [start, end) offsets into `text` (they overlap by 1,000 characters).
+ * `text` is null once a pass's output was cleared after 30 days.
+ */
+export type ScreeningJson = {
+  id: string;
+  provider: string;
+  model: string;
+  verdict: 'pass' | 'flag';
+  reason: string;
+  failed: boolean;
+  chunks: number;
+  /** 1-based; null on a pass. */
+  flaggedChunk: number | null;
+  chunkVerdicts: { verdict: 'pass' | 'flag'; reason: string; failed?: boolean }[];
+  text: string | null;
+  ranges: [number, number][];
+};
+
+export function screeningJson(s: Screening): ScreeningJson {
+  const text = s.output === null || s.output === undefined ? null : screenedText(s.output);
+  const ranges = text === null ? [] : chunkRanges(text.length);
+  return {
+    id: s.id,
+    provider: s.provider,
+    model: s.model,
+    verdict: s.verdict,
+    reason: s.reason,
+    failed: s.failed,
+    chunks: s.chunks,
+    flaggedChunk: s.flaggedChunk,
+    chunkVerdicts: s.chunkVerdicts,
+    text,
+    ranges,
+  };
+}
 
 export const RECENT_MS = 7 * 24 * 60 * 60_000;
 
 /** Pending approvals, or those decided in the last 7 days; newest first. */
 export async function listApprovals(which: 'pending' | 'recent', now = new Date()): Promise<ApprovalJson[]> {
   const rows = await db
-    .select({ a: approvals, agentName: agents.name, agentIcon: agents.icon, agentHue: agents.hue, taskTitle: tasks.title })
+    .select({ a: approvals, agentName: agents.name, agentIcon: agents.icon, agentHue: agents.hue, taskTitle: tasks.title, screening: screenings })
     .from(approvals)
     .innerJoin(agents, eq(approvals.agentId, agents.id))
     .leftJoin(tasks, eq(approvals.taskId, tasks.id))
+    .leftJoin(screenings, eq(approvals.screeningId, screenings.id))
     .where(
       which === 'pending'
         ? eq(approvals.status, 'pending')
@@ -616,7 +729,9 @@ export async function listApprovals(which: 'pending' | 'recent', now = new Date(
     )
     .orderBy(desc(approvals.createdAt))
     .limit(200);
-  return rows.map(({ a, agentName, agentIcon, agentHue, taskTitle }) => approvalJson(a, agentName, taskTitle, { icon: agentIcon, hue: agentHue }));
+  return rows.map(({ a, agentName, agentIcon, agentHue, taskTitle, screening }) =>
+    approvalJson(a, agentName, taskTitle, { icon: agentIcon, hue: agentHue }, screening),
+  );
 }
 
 export function approvalJson(
@@ -624,6 +739,7 @@ export function approvalJson(
   agentName: string,
   taskTitle: string | null = null,
   look: { icon: string | null; hue: number | null } = { icon: null, hue: null },
+  screening: Screening | null = null,
 ): ApprovalJson {
   return {
     id: a.id,
@@ -640,6 +756,7 @@ export function approvalJson(
     origin: a.kind === 'chat' ? { kind: 'chat', messageId: a.messageId } : { kind: 'task', taskId: a.taskId, taskTitle, runId: a.taskRunId },
     createdAt: a.createdAt,
     decidedAt: a.decidedAt,
+    ...(screening ? { screening: screeningJson(screening) } : {}),
   };
 }
 

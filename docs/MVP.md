@@ -62,6 +62,7 @@ Specified in [specs/2026-12-22-tool-risk-and-approvals.md](specs/2026-12-22-tool
 - A `consequential` call never runs without the user's approval. The answer or task run pauses durably in Postgres, a push says "Approval needed", and the user approves or rejects (with a reason) in the chat or an Approvals inbox. The same answer then continues.
 - A new chat message cancels a paused chat answer. Pending approvals expire after 24 hours. A restart keeps pending approvals; an answer that was continuing is closed, never replayed.
 - Only connector write tools are `consequential` by default.
+- **Screening (experiment, off by default)** ([specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md](specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md)): a per-agent screener model reads each untrusted tool result first; a pass reaches the agent without the lockdowns it would set, a flag (or a screener failure) pauses for approval. A Screening view lists every verdict and its cost. Base approvals are unchanged.
 
 ### Connectors
 

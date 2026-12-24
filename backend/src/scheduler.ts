@@ -30,6 +30,7 @@ import { memoryPrompt, memoryTool } from './memory.js';
 import { notify } from './notify.js';
 import type { ModelMessage } from 'ai';
 import { errorText, isPaused, mergeTools, runAnswer, type RunningAnswer } from './runner.js';
+import { clearOldPasses, newScreenContext, screenerOf, screenTools } from './screener.js';
 import { afterBudgetSkip, afterRun, isScheduledRun, type RunEnd } from './schedule.js';
 import { runTaskTools } from './taskTools.js';
 import { localTime, sentStamp, startOfLocalDay } from './time.js';
@@ -340,6 +341,8 @@ export function createScheduler(opts: SchedulerOptions = {}) {
     ticking = (async () => {
       try {
         await expireApprovals(now());
+        // Passed screened text is kept 30 days, so a miss can be checked; flags keep theirs.
+        await clearOldPasses(now()).catch((err) => log(err, 'clearing old screened text failed'));
         await resumeDecided();
         const due = await db
           .select()
@@ -675,12 +678,17 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
   const pinned = s ? (s.connections ?? []) : await answerPins(runAgent);
   const computer = s ? (s.computer ?? false) : await computerOn(runAgent);
   const browser = s ? (s.browser ?? false) : await browserOn(runAgent);
-  const tools = mergeTools(
+  // Screened agents (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md): the tools'
+  // own result marks go nowhere (the workspace keeps the real priv for its lock); the guard sets the flags.
+  const screener = screenerOf(agent);
+  const screen = screener ? newScreenContext(screener, { agentId: agent.id, kind: 'task', taskId: task.id, taskRunId: ctx.runId }) : undefined;
+  const off = () => ({ seen: false });
+  const allTools = mergeTools(
     toolsFor(runAgent),
-    connectorTools(agent.id, pinned, { untrusted, priv }),
-    computer ? workspaceTools(agent.id, { untrusted, priv }) : undefined,
+    connectorTools(agent.id, pinned, screen ? { untrusted: off(), priv: off(), connector: off() } : { untrusted, priv }),
+    computer ? workspaceTools(agent.id, { untrusted: screen ? off() : untrusted, priv }) : undefined,
     // A run's takeover request posts nothing on Return Control: the task continues at its next time.
-    browser ? browserTools(agent, { untrusted, priv }, { source: 'task' }) : undefined,
+    browser ? browserTools(agent, { untrusted: screen ? off() : untrusted, priv }, { source: 'task' }) : undefined,
     // Read-only: runs read untrusted pages unattended, and MEMORY.md is in every chat prompt.
     memoryTool(agent.id, { source: 'chat', readOnly: true }),
     runTaskTools({
@@ -695,6 +703,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
       },
     }),
   );
+  const tools = screen ? screenTools(allTools, screen) : allTools;
   const describe = withBrowserCard(agent.id, withExecCard(connectorDescriber(agent.id, pinned)));
   const gate = computer ? workspaceGate(agent.id) : undefined;
   // This run's summary and notifications are shown to the next run, like its notes: after private
@@ -722,6 +731,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
         webAccess: runAgent.webAccess,
         untrustedSeen: untrusted.seen,
         privateSeen: priv.seen,
+        ...(screen ? { unscreenedSeen: screen.unscreened.seen } : {}),
         connections: pinned,
         computer,
         browser,
@@ -738,7 +748,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
 
   if (ctx.paused) {
     const p = ctx.paused;
-    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, browser, signal: ctx.signal, log: ctx.log });
+    const { running: r, prompt } = await continueAnswer(p, { agent, tools, untrusted, priv, describe, computer: gate, browser, screen, signal: ctx.signal, log: ctx.log });
     const o = await r.outcome;
     await flagHistory();
     await saveRefused(refusedAt, o.refused).catch((err) => ctx.log(err, 'saving refused calls failed'));
@@ -760,6 +770,7 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
     describe,
     computer: gate,
     browser,
+    screen,
     log: ctx.log,
   });
   const o = await outcome;

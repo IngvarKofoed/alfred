@@ -1,0 +1,21 @@
+# Screening experiment: a screener model reads untrusted text before the agent
+
+Agents can have a **screener** (off by default, marked "Experiment" in settings): a separate model that reads each untrusted tool result before the agent does. A passed result sets no untrusted, connector or private flag, so memory, tasks, web, browser and commands stay open and no workspace or task is locked. A flagged result, or one the screener couldn't judge, pauses the answer or task run for approval. This deliberately weakens CONCEPT principle 1 for lockdown-raised gates; base approvals (`effectiveRisk`) are unchanged.
+
+## Detail
+- **Pause after the step, not before the call.** The verdict exists only after the tool ran, so a flagged call returns `{ held }`, `stopWhen` ends the answer after that step, and the outcome gets one `PendingApproval` with `screeningId`. Deciding rewrites the saved `tool-result` (stored output, or `{ withheld, reason }`) in `applyScreeningDecisions` instead of adding a `tool-approval-response`. Rejected: running the tool inside the SDK's `toolApproval` hook, since a call approved before it ran couldn't be screened afterwards.
+- **Throwaway result marks.** On screened agents, connector, workspace and browser tools write their `untrusted`/`connector` marks (and connectors their `priv`) into throwaway objects; only `webContentGuard` sets the real flags, skipping results in `clean`. The workspace keeps the real `priv` for `checkLock`/`taint`. The unscreened path is unchanged.
+- **Provider content.** Provider web search, `urlContext` and sources can't be screened. On a screened answer the guard then sets `unscreened.seen` (saved as `unscreenedSeen` in the paused snapshot), removes passed connector results (`passedPrivate`) from `clean`, sets their flags at once, and later passes no longer count as clean.
+- **Fail closed:** a 30 s timeout per chunk, a provider error, a missing key or an unparseable answer is a flag with `failed = true` and a reason starting "The screener failed".
+- **Chunks:** the result is `JSON.stringify`'d and screened in 40,000-character parts with 1,000 characters of overlap, at most 4 at a time; every part finishes so the log shows each part's verdict.
+- **Thrown tool errors are screened too:** on screened agents a non-abort throw inside a screened tool becomes `{ error }` and is screened like any result, so one failed fetch doesn't bring the memory block back.
+- **Approval status after a decision:** an approved screening approval becomes `done` once its output is put back; rejected and expired ones keep their status, since the Screening view reads the decision from the approval row ("Rejected by you").
+- **Resume follows the agent's current setting:** screening on or off at resume time decides whether new calls are screened; `clean` is seeded from the `screenings` rows of the results in the prompt (`seedClean`), leaving out connector passes when `unscreenedSeen` is set.
+- **Chat cards load the text on demand** from `GET /api/agents/:id/screenings/:screeningId`; the chat part only carries `screeningId`, so long results don't bloat `messages.parts`. The Approvals inbox gets `ApprovalJson.screening` inline.
+- `agents.screening_since` (not in the spec's column list) backs the settings line "On since <date>".
+- Retention: `clearOldPasses` in the scheduler loop clears `output` on pass rows older than 30 days; flags keep theirs.
+- Screener cost: its own "Screening" row per agent in Usage; task-kind screenings count against the task daily cap (`taskCostToday`).
+- Known gaps: turning screening off doesn't re-lock what was written while it was on (the settings warning says so); already locked workspaces and tasks stay locked; the preamble's "browse before reading private data" lines are kept.
+- Connector write tools (declared `consequential`) aren't screened: their result says what they did, and a "withheld" note after a reject would read as if the send never happened.
+- A NUL character in a result is stored as U+FFFD (jsonb rejects `\u0000`); if the screenings row still can't be written, the call returns an error and the text isn't passed on.
+- On resume, `seedClean` also refills `passedPrivate`, so provider search after an approval pause still brings the connector flags back.

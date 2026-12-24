@@ -4,7 +4,7 @@
  */
 import { and, eq, gte, isNull, sql } from 'drizzle-orm';
 import { db } from './db/client.js';
-import { compactions, messages, taskRuns } from './db/schema.js';
+import { compactions, messages, screenings, taskRuns } from './db/schema.js';
 import { type Price, priceFor } from './llm.js';
 import { startOfLocalDay } from './time.js';
 
@@ -22,13 +22,18 @@ export function costOf(provider: string, model: string, usage: Usage): number | 
   return price ? computeCost(price, usage) : null;
 }
 
-/** Sum of today's task-run costs for the agent, since local midnight. This is what the cap checks. */
+/** Sum of today's task-run costs for the agent (with their screening), since local midnight. This is what the cap checks. */
 export async function taskCostToday(agentId: string, now = new Date()): Promise<number> {
   const [row] = await db
     .select({ total: sql<string | null>`sum(${taskRuns.cost})` })
     .from(taskRuns)
     .where(and(eq(taskRuns.agentId, agentId), gte(taskRuns.startedAt, startOfLocalDay(now))));
-  return Number(row?.total ?? 0);
+  // Screening a task run counts against the cap too (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md).
+  const [screened] = await db
+    .select({ total: sql<string | null>`sum(${screenings.cost})` })
+    .from(screenings)
+    .where(and(eq(screenings.agentId, agentId), eq(screenings.kind, 'task'), gte(screenings.createdAt, startOfLocalDay(now))));
+  return Number(row?.total ?? 0) + Number(screened?.total ?? 0);
 }
 
 /**

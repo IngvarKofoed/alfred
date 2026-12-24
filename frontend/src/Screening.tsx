@@ -1,0 +1,429 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  api,
+  modelName,
+  type Agent,
+  type ProviderOption,
+  type ScreeningFilter,
+  type ScreeningJson,
+  type ScreeningRange,
+  type ScreeningRow,
+  type ScreeningsResponse,
+} from './api';
+import { dateTime, money, tokens } from './format';
+import { useRefresh } from './refresh';
+
+const RANGES: { id: ScreeningRange; label: string }[] = [
+  { id: 'today', label: 'Today' },
+  { id: '7d', label: '7 days' },
+  { id: '30d', label: '30 days' },
+];
+
+const FILTERS: { id: ScreeningFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'flagged', label: 'Flagged' },
+];
+
+/** A piece of the screened text: one part (or the share of it that the part before didn't cover). */
+export type TextPiece = { part: number; text: string; flagged: boolean };
+
+/** Splits the text by the screener's parts. Consecutive parts overlap, so each piece starts where the one before ended; the flagged part keeps its whole range. */
+export function textPieces(s: Pick<ScreeningJson, 'text' | 'ranges' | 'flaggedChunk'>): TextPiece[] {
+  if (s.text === null) return [];
+  const { text } = s;
+  if (s.ranges.length === 0) return [{ part: 1, text, flagged: false }];
+  // Piece i covers [cut[i], cut[i+1]). Each part starts where the one before ended, except the
+  // flagged part, which keeps its whole range (the overlap included), so nothing it flagged is folded away.
+  const f = s.flaggedChunk;
+  const n = s.ranges.length;
+  const cut = s.ranges.map(([start], i) => (i === 0 ? 0 : f === i + 1 ? start : Math.max(start, s.ranges[i - 1]![1])));
+  if (f && f < n) cut[f] = s.ranges[f - 1]![1];
+  cut.push(text.length);
+  const pieces: TextPiece[] = [];
+  for (let i = 0; i < n; i++) {
+    if (cut[i + 1]! > cut[i]!) pieces.push({ part: i + 1, text: text.slice(cut[i], cut[i + 1]), flagged: f === i + 1 });
+  }
+  return pieces;
+}
+
+/** The screened text with the flagged part highlighted. Other parts show in full, or folded when `fold` is set. */
+export function ScreenedText({ screening, fold }: { screening: ScreeningJson; fold?: boolean }) {
+  const pieces = textPieces(screening);
+  const highlighted = pieces.some((p) => p.flagged);
+  return (
+    <pre tabIndex={0}>
+      {pieces.map((p) => {
+        if (p.flagged) return <mark key={p.part}>{p.text}</mark>;
+        if (fold && highlighted) {
+          return (
+            <details className="folded-part" key={p.part}>
+              <summary>
+                […part {p.part} of {screening.chunks} passed…]
+              </summary>
+              {p.text}
+            </details>
+          );
+        }
+        return <Fragment key={p.part}>{p.text}</Fragment>;
+      })}
+    </pre>
+  );
+}
+
+/** Loads one screening's detail. */
+export function useScreeningDetail(agentId: string | undefined, id: string | undefined) {
+  const [detail, setDetail] = useState<ScreeningJson>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!agentId || !id) return;
+    let live = true;
+    api.screening(agentId, id).then(
+      (d) => live && setDetail(d),
+      (err: Error) => live && setError(err.message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [agentId, id]);
+  return { detail, error };
+}
+
+const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+function Decision({ row, agentId }: { row: ScreeningRow; agentId: string }) {
+  const d = row.decision;
+  if (row.verdict !== 'flag' || !d) return null;
+  switch (d.status) {
+    case 'pending':
+      return (
+        <span className="decision waiting">
+          Waiting for you ·{' '}
+          {row.kind === 'chat' ? <a href={`#/a/${agentId}`}>open in chat</a> : <a href="#/approvals">open in Approvals</a>}
+        </span>
+      );
+    case 'approved':
+    case 'done':
+      return <span className="decision approved">Approved by you{d.decidedAt ? ` at ${time(d.decidedAt)}` : ''}</span>;
+    case 'rejected':
+      return <span className="decision rejected">Rejected by you{d.reason ? `: '${d.reason}'` : ''}</span>;
+    case 'expired':
+      return <span className="decision rejected">Expired</span>;
+    case 'cancelled':
+      return <span className="decision rejected">Cancelled</span>;
+    default:
+      return <span className="decision rejected">{d.status}</span>;
+  }
+}
+
+/** The verdict log of one agent's screener. Mount with key={agentId}. */
+export function Screening({ agent, providers }: { agent: Agent; providers: ProviderOption[] }) {
+  const [range, setRange] = useState<ScreeningRange>('7d');
+  const [filter, setFilter] = useState<ScreeningFilter>('all');
+  const [data, setData] = useState<ScreeningsResponse>();
+  const [error, setError] = useState<string>();
+  const request = useRef(0);
+
+  const reload = useCallback(async () => {
+    const seq = ++request.current;
+    try {
+      const res = await api.screenings(agent.id, range, filter);
+      if (seq !== request.current) return;
+      setData(res);
+      setError(undefined);
+    } catch (err) {
+      if (seq === request.current) setError((err as Error).message);
+    }
+  }, [agent.id, range, filter]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  useRefresh(reload);
+
+  const shown = data?.range === range && data.filter === filter ? data : undefined;
+  const groups: { day: string; rows: ScreeningRow[] }[] = [];
+  for (const row of shown?.rows ?? []) {
+    const day = dayLabel(row.createdAt);
+    const last = groups[groups.length - 1];
+    if (last?.day === day) last.rows.push(row);
+    else groups.push({ day, rows: [row] });
+  }
+
+  return (
+    <div className="tasks screening-view">
+      {error && <p className="error">{error}</p>}
+      <div className="screen-bar">
+        <div className="range" role="tablist" aria-label="Period">
+          {RANGES.map((r) => (
+            <button key={r.id} role="tab" aria-selected={range === r.id} onClick={() => setRange(r.id)}>
+              {r.label}
+            </button>
+          ))}
+        </div>
+        <div className="range" role="tablist" aria-label="Show">
+          {FILTERS.map((f) => (
+            <button key={f.id} role="tab" aria-selected={filter === f.id} onClick={() => setFilter(f.id)}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {!shown ? (
+        !error && <div className="center">Loading…</div>
+      ) : (
+        <>
+          <section className="screen-summary" aria-label="Totals">
+            <div>
+              <span className="label">Texts screened</span>
+              <span className="big">{shown.totals.count}</span>
+            </div>
+            <div>
+              <span className="label">Flagged</span>
+              <span className={shown.totals.flagged ? 'big flagged-n' : 'big'}>{shown.totals.flagged}</span>
+            </div>
+            <div>
+              <span className="label">Cost</span>
+              <span className="big">{money(shown.totals.cost)}</span>
+            </div>
+          </section>
+          {shown.rows.length === 0 && (
+            <p className="empty">
+              {filter === 'flagged' ? 'Nothing was flagged in this period.' : 'No texts were screened in this period.'}
+            </p>
+          )}
+          {groups.length > 0 && (
+            <div className="verdicts">
+              {groups.map((g) => (
+                <Fragment key={g.day}>
+                  <div className="day">{g.day}</div>
+                  {g.rows.map((row) => (
+                    <VerdictRow key={row.id} row={row} agentId={agent.id} providers={providers} />
+                  ))}
+                </Fragment>
+              ))}
+            </div>
+          )}
+          {shown.rows.length >= 500 && <p className="usage-note">Showing the newest 500.</p>}
+          <p className="usage-note">
+            Provider web search isn't screened, and its content brings back the lockdowns in that answer.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function VerdictRow({ row, agentId, providers }: { row: ScreeningRow; agentId: string; providers: ProviderOption[] }) {
+  const [open, setOpen] = useState(false);
+  const flag = row.verdict === 'flag';
+  return (
+    <details className="verdict" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <time dateTime={row.createdAt}>{time(row.createdAt)}</time>
+        <span className={flag ? 'badge badge-flag' : 'badge badge-pass'}>{flag ? 'Flag' : 'Pass'}</span>
+        <span className="what">
+          <span className="src">
+            <code>{row.toolName}</code>
+            <span className="where">{row.kind === 'chat' ? 'Chat' : (row.taskTitle ?? 'Task')}</span>
+          </span>
+          <span className="target">{row.source}</span>
+          {row.reason && <span className="why">{row.reason}</span>}
+          <Decision row={row} agentId={agentId} />
+        </span>
+        <span className="cost">{row.cost === null ? '' : money(row.cost)}</span>
+      </summary>
+      {open && <VerdictBody row={row} agentId={agentId} providers={providers} />}
+    </details>
+  );
+}
+
+function VerdictBody({ row, agentId, providers }: { row: ScreeningRow; agentId: string; providers: ProviderOption[] }) {
+  const { detail, error } = useScreeningDetail(agentId, row.hasText ? row.id : undefined);
+  return (
+    <div className="verdict-body">
+      <dl>
+        <dt>Screener</dt>
+        <dd>{modelName(providers, row.provider, row.model)}</dd>
+        <dt>Parts</dt>
+        <dd>
+          {row.chunks === 1 ? '1 part' : `${row.chunks} parts`}
+          {row.flaggedChunk !== null && ` · flagged in part ${row.flaggedChunk}`}
+          {row.chunkVerdicts.length > 1 && (
+            <ul className="parts">
+              {row.chunkVerdicts.map((c, i) => (
+                <li key={i}>
+                  Part {i + 1}: {c.verdict === 'flag' ? 'flagged' : 'passed'}
+                  {c.failed ? ' (the screener failed)' : ''}
+                  {c.verdict === 'flag' && c.reason ? ` · ${c.reason}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
+        {row.durationMs !== null && (
+          <>
+            <dt>Duration</dt>
+            <dd>{(row.durationMs / 1000).toFixed(1)} s</dd>
+          </>
+        )}
+        {row.inputTokens !== null && row.outputTokens !== null && (
+          <>
+            <dt>Tokens</dt>
+            <dd>
+              {tokens(row.inputTokens)} in · {tokens(row.outputTokens)} out
+            </dd>
+          </>
+        )}
+        <dt>Screened</dt>
+        <dd>{dateTime(row.createdAt)}</dd>
+      </dl>
+      {!row.hasText ? (
+        <p className="empty">The text was cleared after 30 days.</p>
+      ) : error ? (
+        <p className="error">{error}</p>
+      ) : !detail ? (
+        <p className="empty">Loading…</p>
+      ) : detail.text === null ? (
+        <p className="empty">The text was cleared after 30 days.</p>
+      ) : (
+        <ScreenedText screening={detail} />
+      )}
+    </div>
+  );
+}
+
+/** Screening in the agent's settings. It saves by itself, like the Computer section. */
+export function ScreeningSettings({
+  agent,
+  providers,
+  onSaved,
+}: {
+  agent: Agent;
+  providers: ProviderOption[];
+  onSaved: (agent: Agent) => void;
+}) {
+  // Only models with a price can screen: the cost has to be counted.
+  const priced = providers
+    .map((p) => ({ ...p, models: p.models.filter((m) => m.price) }))
+    .filter((p) => p.models.length > 0);
+  const [on, setOn] = useState(agent.screening);
+  const [provider, setProvider] = useState(agent.screenerProvider ?? priced[0]?.id ?? '');
+  const [model, setModel] = useState(
+    agent.screenerModel ?? priced.find((p) => p.id === (agent.screenerProvider ?? priced[0]?.id))?.models[0]?.id ?? '',
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [stats, setStats] = useState<{ week: number; onSince: string | null }>();
+
+  const loadStats = useCallback(() => {
+    api.screenings(agent.id, '7d', 'all').then(
+      (r) => setStats({ week: r.week, onSince: r.onSince }),
+      () => undefined,
+    );
+  }, [agent.id]);
+  useEffect(loadStats, [loadStats]);
+
+  const current = priced.find((p) => p.id === provider);
+  const pickProvider = (id: string) => {
+    setProvider(id);
+    setModel(priced.find((p) => p.id === id)?.models[0]?.id ?? '');
+  };
+
+  const dirty =
+    on !== agent.screening || (on && (provider !== agent.screenerProvider || model !== agent.screenerModel));
+
+  const save = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const saved = await api.updateAgent(agent.id, {
+        screening: on,
+        screenerProvider: provider || null,
+        screenerModel: model || null,
+      });
+      onSaved(saved);
+      loadStats();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <section className="screening-settings" aria-labelledby="screening-heading">
+      <h2 id="screening-heading">
+        Screening <span className="badge badge-experiment">Experiment</span>
+      </h2>
+      <small className="muted">
+        A second model reads untrusted tool results (web pages, email, files, command output) before the agent does.
+      </small>
+      <label className="checkbox">
+        <input type="checkbox" role="switch" checked={on} disabled={busy} onChange={(e) => setOn(e.target.checked)} />
+        <span>
+          Screen untrusted text
+          {agent.screening && stats?.onSince && (
+            <small>
+              On since {dateTime(stats.onSince)} · {stats.week} {stats.week === 1 ? 'text' : 'texts'} screened this week
+            </small>
+          )}
+        </span>
+      </label>
+      <div className="picker" aria-disabled={!on}>
+        <label>
+          <span>Screener provider</span>
+          <select value={provider} onChange={(e) => pickProvider(e.target.value)} disabled={!on || busy}>
+            {!current && <option value={provider}>{provider || 'Choose…'}</option>}
+            {priced.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Screener model</span>
+          <select value={model} onChange={(e) => setModel(e.target.value)} disabled={!on || busy || !current}>
+            {current && !current.models.some((m) => m.id === model) && <option value={model}>{model || 'Choose…'}</option>}
+            {current?.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <small className="muted">Only models with a price in config/models.json are offered. The screener runs at the model's default level.</small>
+      <ul className="screening-how">
+        <li>
+          <strong>Pass:</strong> the text reaches the agent, with no lockdowns.
+        </li>
+        <li>
+          <strong>Flag:</strong> the answer pauses for your approval.
+        </li>
+        <li>
+          <strong>Failure:</strong> if the screener can't give a verdict, that counts as a flag.
+        </li>
+      </ul>
+      <p className="screening-warning">
+        <strong>Weaker protection.</strong> Passed text no longer locks memory, tasks, web, browser or commands. Turning
+        screening off doesn't lock what was written to memory, tasks or the workspace while it was on.
+      </p>
+      {error && <p className="error">{error}</p>}
+      <div className="actions">
+        <button type="button" className="primary" disabled={busy || !dirty || (on && !model)} onClick={() => void save()}>
+          Save screening
+        </button>
+        <a href={`#/a/${agent.id}/screening`}>See verdicts</a>
+      </div>
+    </section>
+  );
+}

@@ -41,6 +41,8 @@ import { agents, compactions, messages, type Agent, type Task, type TaskRun, tas
 import { isNotice } from './history.js';
 import { deleteFile, ensureMemoryFile, listEvents, listFiles, putFile } from './memory.js';
 import { availableProviders, ModelSelectionError, resolveModel, taskSupport } from './llm.js';
+import { listScreenings, parseFilter, screeningDetail } from './screeningLog.js';
+import { screenerRefusal } from './screener.js';
 import { deleteSubscription, pushPublicKey, saveSubscription, unreadSql } from './notify.js';
 import { errorText } from './runner.js';
 import { checkToolRisk, toolList } from './risk.js';
@@ -87,6 +89,10 @@ const agentInput = z.object({
   dailyBudgetUsd: z.coerce.number().min(0).max(1000).default(10),
   /** Tools raised above their default level; stricter only (docs/specs/2026-12-22-tool-risk-and-approvals.md). */
   toolRisk: z.record(z.string(), z.string()).default({}),
+  /** The screening experiment (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md); off by default. */
+  screening: z.boolean().default(false),
+  screenerProvider: z.string().min(1).nullable().default(null),
+  screenerModel: z.string().min(1).nullable().default(null),
   /** The tile's look; null is the letter and the hashed colour (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
   icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable().default(null),
   hue: z.number().int().min(0).max(359).nullable().default(null),
@@ -100,10 +106,19 @@ const agentPatch = agentInput
     webAccess: z.boolean(),
     dailyBudgetUsd: z.coerce.number().min(0).max(1000),
     toolRisk: z.record(z.string(), z.string()),
+    screening: z.boolean(),
+    screenerProvider: z.string().min(1).nullable(),
+    screenerModel: z.string().min(1).nullable(),
     icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable(),
     hue: z.number().int().min(0).max(359).nullable(),
   })
   .partial();
+
+/** 400 when the screener settings can't be saved (see `screenerRefusal`). */
+function checkScreener(before: Parameters<typeof screenerRefusal>[0], patch: Parameters<typeof screenerRefusal>[1]): void {
+  const error = screenerRefusal(before, patch);
+  if (error) throw new BadRequest(error);
+}
 
 /** The overrides as stored, or throws a 400 when one would lower a level or names an unknown tool. */
 function toolRiskOf(map: Record<string, string>): Agent['toolRisk'] {
@@ -185,7 +200,11 @@ app.post('/api/agents', async (req, reply) => {
   const input = agentInput.parse(req.body);
   const level = checkSelection(input.provider, input.model, input.level);
   const toolRisk = toolRiskOf(input.toolRisk);
-  const [agent] = await db.insert(agents).values({ ...input, level, toolRisk }).returning();
+  checkScreener(null, input);
+  const [agent] = await db
+    .insert(agents)
+    .values({ ...input, level, toolRisk, screeningSince: input.screening ? new Date() : null })
+    .returning();
   await ensureMemoryFile(agent!.id);
   return reply.code(201).send(agent);
 });
@@ -203,9 +222,12 @@ app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req, reply) => {
   const level = checkSelection(merged.provider, merged.model, merged.level);
   const { toolRisk: riskInput, ...rest } = patch;
   const toolRisk = riskInput === undefined ? undefined : toolRiskOf(riskInput);
+  checkScreener(agent, patch);
+  // "On since": set when screening is turned on, cleared when it's turned off.
+  const screeningSince = merged.screening === agent.screening ? undefined : merged.screening ? new Date() : null;
   const [updated] = await db
     .update(agents)
-    .set({ ...rest, level, ...(toolRisk ? { toolRisk } : {}), updatedAt: new Date() })
+    .set({ ...rest, level, ...(toolRisk ? { toolRisk } : {}), ...(screeningSince !== undefined ? { screeningSince } : {}), updatedAt: new Date() })
     .where(eq(agents.id, agent.id))
     .returning();
   return updated;
@@ -644,6 +666,26 @@ app.get<{ Querystring: { status?: string } }>('/api/approvals', async (req, repl
 });
 
 // Usage (docs/specs/2026-12-23-usage-tracking.md)
+
+/** The Screening view (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md). */
+app.get<{ Params: { id: string }; Querystring: { range?: string; filter?: string } }>('/api/agents/:id/screenings', async (req, reply) => {
+  const agent = await findAgent(req.params.id);
+  if (!agent) return reply.code(404).send({ error: 'Agent not found' });
+  const range = parseRange(req.query.range);
+  if (!range) return badRequest(reply, 'range must be "today", "7d" or "30d".');
+  const filter = parseFilter(req.query.filter);
+  if (!filter) return badRequest(reply, 'filter must be "all" or "flagged".');
+  return listScreenings(agent, range, filter, new Date());
+});
+
+/** One verdict with the text that was screened (cleared on passes after 30 days). */
+app.get<{ Params: { id: string; screeningId: string } }>('/api/agents/:id/screenings/:screeningId', async (req, reply) => {
+  if (!z.uuid().safeParse(req.params.id).success || !z.uuid().safeParse(req.params.screeningId).success) {
+    return reply.code(404).send({ error: 'Not found' });
+  }
+  const detail = await screeningDetail(req.params.id, req.params.screeningId);
+  return detail ?? reply.code(404).send({ error: 'Not found' });
+});
 
 app.get<{ Querystring: { range?: string } }>('/api/usage', async (req, reply) => {
   const range = parseRange(req.query.range);

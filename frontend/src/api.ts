@@ -25,6 +25,12 @@ export type Agent = {
   /** Only in the agent list: the agent has asked the user to take over its browser. */
   takeoverRequested?: boolean;
   seenAt?: string | null;
+  /** Untrusted-text screening (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md). */
+  screening: boolean;
+  screenerProvider: string | null;
+  screenerModel: string | null;
+  /** When screening was last turned on. */
+  screeningSince: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -33,6 +39,8 @@ export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'mod
   dailyBudgetUsd: number;
   toolRisk?: Record<string, RiskLevel>;
 };
+
+export type ScreeningInput = { screening: boolean; screenerProvider: string | null; screenerModel: string | null };
 
 /** Least strict first. */
 export const RISK_LEVELS = ['read', 'write-local', 'consequential'] as const;
@@ -157,9 +165,75 @@ export type ApprovalData = {
   details?: Record<string, string> | null;
   status: ApprovalStatus;
   reason?: string | null;
+  /** The screener flagged the text this call returned; the card loads the verdict by this id. */
+  screeningId?: string;
 };
 
-export type Approval = Omit<ApprovalData, 'approvalId'> & {
+export type ChunkVerdict = { verdict: 'pass' | 'flag'; reason: string; failed?: boolean };
+
+/** One screening, with the text as the screener read it. */
+export type ScreeningJson = {
+  id: string;
+  provider: string;
+  model: string;
+  verdict: 'pass' | 'flag';
+  reason: string;
+  failed: boolean;
+  chunks: number;
+  /** 1-based. */
+  flaggedChunk: number | null;
+  chunkVerdicts: ChunkVerdict[];
+  /** Null once cleared. */
+  text: string | null;
+  /** Each part as [start, end) offsets into `text`; consecutive parts overlap by 1,000 characters. */
+  ranges: [number, number][];
+};
+
+export type ScreeningRange = 'today' | '7d' | '30d';
+export type ScreeningFilter = 'all' | 'flagged';
+
+export type ScreeningRow = {
+  id: string;
+  createdAt: string;
+  verdict: 'pass' | 'flag';
+  failed: boolean;
+  reason: string;
+  toolName: string;
+  source: string;
+  kind: 'chat' | 'task';
+  messageId: string | null;
+  taskId: string | null;
+  taskTitle: string | null;
+  provider: string;
+  model: string;
+  chunks: number;
+  flaggedChunk: number | null;
+  chunkVerdicts: ChunkVerdict[];
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cost: number | null;
+  durationMs: number | null;
+  /** False once a pass's text was cleared after 30 days. */
+  hasText: boolean;
+  decision: null | { approvalId: string; status: string; reason: string | null; decidedAt: string | null };
+};
+
+export type ScreeningsResponse = {
+  range: ScreeningRange;
+  filter: ScreeningFilter;
+  since: string;
+  totals: { count: number; flagged: number; cost: number };
+  /** Texts screened in the last 7 days. */
+  week: number;
+  /** Null when screening is off. */
+  onSince: string | null;
+  /** Flags waiting for a decision: the tab badge. */
+  pendingFlags: number;
+  rows: ScreeningRow[];
+};
+
+export type Approval = Omit<ApprovalData, 'approvalId' | 'screeningId'> & {
+  screening?: ScreeningJson;
   id: string;
   agentId: string;
   agentName: string;
@@ -178,6 +252,8 @@ export type ModelOption = {
   levels: string[];
   /** Whether the model can run tasks. */
   tasks?: { ok: boolean; reason?: 'no-price' | 'no-mixed-tools' };
+  /** USD per million tokens; absent when the model has no price. */
+  price?: { input: number; output: number };
 };
 export type ProviderOption = { id: string; name: string; models: ModelOption[] };
 
@@ -199,6 +275,8 @@ export type Activity = {
   openBrowser?: boolean;
   /** Computer: the exit code of a command. */
   exitCode?: number;
+  /** The text this call returned went through the screener ("withheld": you rejected it). */
+  screened?: 'passed' | 'flagged' | 'withheld';
   query?: string;
   url?: string;
   /** Memory: the file and what was done to it. */
@@ -322,7 +400,8 @@ export type UsageCell = { inputTokens: number; outputTokens: number; cost: numbe
 export type UsageRange = 'today' | '7d' | '30d';
 export type UsageRow =
   | ({ kind: 'chat' } & UsageCell)
-  | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell);
+  | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell)
+  | ({ kind: 'screening' } & UsageCell);
 export type UsageResponse = {
   range: UsageRange;
   /** ISO, the local midnight the range starts at. */
@@ -386,7 +465,7 @@ export const api = {
   models: () => request<ProviderOption[]>('/models'),
   agents: () => request<Agent[]>('/agents'),
   createAgent: (input: AgentInput) => request<Agent>('/agents', { method: 'POST', body: JSON.stringify(input) }),
-  updateAgent: (id: string, patch: Partial<AgentInput>) =>
+  updateAgent: (id: string, patch: Partial<AgentInput> | Partial<ScreeningInput>) =>
     request<Agent>(`/agents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   markSeen: (id: string) => request<void>(`/agents/${id}/seen`, { method: 'POST' }),
   deleteAgent: (id: string) => request<void>(`/agents/${id}`, { method: 'DELETE' }),
@@ -447,6 +526,10 @@ export const api = {
     request<void>(`/agents/${agentId}/memory?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   memoryEvents: (agentId: string, offset = 0) =>
     request<MemoryEvent[]>(`/agents/${agentId}/memory/events?offset=${offset}`),
+  screenings: (agentId: string, range: ScreeningRange, filter: ScreeningFilter) =>
+    request<ScreeningsResponse>(`/agents/${agentId}/screenings?range=${range}&filter=${filter}`),
+  screening: (agentId: string, screeningId: string) =>
+    request<ScreeningJson>(`/agents/${agentId}/screenings/${encodeURIComponent(screeningId)}`),
   usage: (range: UsageRange) => request<UsageResponse>(`/usage?range=${range}`),
   compactions: (agentId: string) => request<Compaction[]>(`/agents/${agentId}/compactions`),
   compact: (agentId: string) => request<{ compaction: Compaction }>(`/agents/${agentId}/compact`, { method: 'POST' }),

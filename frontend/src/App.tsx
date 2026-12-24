@@ -7,6 +7,7 @@ import { Chat } from './Chat';
 import { EnableNotifications } from './EnableNotifications';
 import { ApprovalsIcon, BackIcon, ChevronIcon, UsageIcon } from './icons';
 import { Memory } from './Memory';
+import { Screening } from './Screening';
 import { Monogram } from './Monogram';
 import { parseRoute, type Route } from './route';
 import { useRefresh } from './refresh';
@@ -212,6 +213,7 @@ export function App() {
                   upsert(a);
                   go(`#/a/${a.id}`);
                 }}
+                onScreeningSaved={upsert}
                 onDeleted={(id) => {
                   setAgents((list = []) => list.filter((a) => a.id !== id));
                   go('#/');
@@ -230,6 +232,8 @@ export function App() {
               />
             ) : route.view === 'memory' ? (
               <Memory key={current.id} agentId={current.id} />
+            ) : route.view === 'screening' ? (
+              <Screening key={current.id} agent={current} providers={providers} />
             ) : route.view === 'browser' ? (
               <Suspense key={current.id} fallback={<div className="center">Loading…</div>}>
                 <BrowserView agent={current} onLeaseChanged={reloadAgents} />

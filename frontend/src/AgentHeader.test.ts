@@ -33,3 +33,19 @@ test('marks exactly the current view', () => {
     assert.deepEqual(names(current), [view]);
   }
 });
+
+test('puts Screening between Memory and Settings, only while screening is on or on its own view', () => {
+  assert.deepEqual(names(agentViews(agent, 0, false, 'chat', { on: true })), ['chat', 'tasks', 'memory', 'screening', 'settings']);
+  assert.deepEqual(names(agentViews(agent, 0, true, 'chat', { on: true })), ['chat', 'tasks', 'memory', 'browser', 'screening', 'settings']);
+  assert.deepEqual(names(agentViews(agent, 0, false, 'screening', { on: false })), ['chat', 'tasks', 'memory', 'screening', 'settings']);
+  assert.ok(!names(agentViews(agent, 0, false, 'chat', { on: false })).includes('screening'));
+  assert.ok(!names(agentViews(agent, 0, false, 'chat')).includes('screening'));
+});
+
+test('the Screening count is the pending flags, and none at 0', () => {
+  const count = (pending?: number) =>
+    agentViews(agent, 0, false, 'chat', { on: true, pendingFlags: pending }).find((v) => v.view === 'screening')?.count;
+  assert.equal(count(2), 2);
+  assert.equal(count(0), undefined);
+  assert.equal(count(undefined), undefined);
+});

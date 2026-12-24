@@ -3,7 +3,7 @@ export type Route =
   | { view: 'new' }
   | { view: 'approvals' }
   | { view: 'usage' }
-  | { view: 'chat' | 'settings' | 'tasks' | 'memory' | 'browser'; id: string; taskId?: string };
+  | { view: 'chat' | 'settings' | 'tasks' | 'memory' | 'browser' | 'screening'; id: string; taskId?: string };
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');
@@ -13,7 +13,7 @@ export function parseRoute(hash: string): Route {
   // `agents/<id>` is the form in push links about a broken connection.
   if ((parts[0] === 'a' || parts[0] === 'agents') && parts[1]) {
     const sub = parts[2];
-    const view = sub === 'settings' || sub === 'tasks' || sub === 'memory' || sub === 'browser' ? sub : 'chat';
+    const view = sub === 'settings' || sub === 'tasks' || sub === 'memory' || sub === 'browser' || sub === 'screening' ? sub : 'chat';
     // `#/a/<id>/tasks/<taskId>` is one task's page, inside the Tasks view.
     if (view === 'tasks' && parts[3]) return { view, id: parts[1], taskId: parts[3] };
     return { view, id: parts[1] };

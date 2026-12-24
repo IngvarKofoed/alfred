@@ -16,6 +16,7 @@ import { Computer } from './Computer';
 import { Connectors } from './connectors/Connectors';
 import { ModelPicker } from './ModelPicker';
 import { Monogram, monogramHue } from './Monogram';
+import { ScreeningSettings } from './Screening';
 import { noTasksText } from './tasks';
 
 const RISK_LABELS: Record<RiskLevel, string> = {
@@ -30,6 +31,8 @@ type Props = {
   agent?: Agent;
   providers: ProviderOption[];
   onSaved: (agent: Agent) => void;
+  /** The Screening section saved on its own. */
+  onScreeningSaved?: (agent: Agent) => void;
   onDeleted: (id: string) => void;
   onCancel: () => void;
 };
@@ -40,7 +43,7 @@ const searchNames: Record<string, string> = {
   google: 'Google Search',
 };
 
-export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }: Props) {
+export function AgentSettings({ agent, providers, onSaved, onScreeningSaved, onDeleted, onCancel }: Props) {
   const firstProvider = providers[0];
   const [form, setForm] = useState<AgentInput>(
     (agent && { ...agent, dailyBudgetUsd: Number(agent.dailyBudgetUsd ?? 10) }) ?? {
@@ -80,6 +83,10 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
     setError(undefined);
     try {
       const input = { ...form, dailyBudgetUsd: Number(budget) };
+      // The Screening section saves by itself; the copy in this form may be stale.
+      for (const key of ['screening', 'screenerProvider', 'screenerModel', 'screeningSince'] as const) {
+        delete (input as Partial<Agent>)[key];
+      }
       // Only what is stricter than the default is stored. Without the list, leave it as it was.
       if (tools) {
         input.toolRisk = Object.fromEntries(
@@ -228,6 +235,9 @@ export function AgentSettings({ agent, providers, onSaved, onDeleted, onCancel }
         </div>
       </form>
       {agent && <Computer key={agent.id} agent={agent} />}
+      {agent && (
+        <ScreeningSettings key={`screening-${agent.id}`} agent={agent} providers={providers} onSaved={(a) => onScreeningSaved?.(a)} />
+      )}
       {agent && <Browser key={`browser-${agent.id}`} agent={agent} />}
       {agent && <Connectors agent={agent} connectors={connectors} error={connectorsError} />}
     </div>

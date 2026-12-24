@@ -56,7 +56,7 @@ export function AnswerParts({
         }
         if (block.type === 'activity') return <ActivityRow key={i} agentId={agentId} activity={block.activity} live={live} />;
         if (block.type === 'approval') {
-          return <ApprovalCard key={block.approval.approvalId} {...block.approval} onDecided={onDecided} />;
+          return <ApprovalCard key={block.approval.approvalId} {...block.approval} agentId={agentId} onDecided={onDecided} />;
         }
         return (
           <div className="markdown" key={i}>
@@ -80,6 +80,12 @@ export function AnswerParts({
   );
 }
 
+const SCREENED_NOTES = {
+  passed: 'screened: passed',
+  flagged: 'screened: flagged',
+  withheld: 'withheld by you',
+} as const;
+
 function ActivityRow({ agentId, activity, live }: { agentId: string; activity: Activity; live: boolean }) {
   const { kind, state, error, saved, fileId, caption, openBrowser } = activity;
   // A stopped answer can keep rows that never finished; only a live one is still working.
@@ -99,6 +105,7 @@ function ActivityRow({ agentId, activity, live }: { agentId: string; activity: A
   return (
     <div className="activity">
       <ActivityLabel activity={activity} />
+      {activity.screened && <span> · {SCREENED_NOTES[activity.screened]}</span>}
       {working}
       {failure}
       {fileId && <ShownImage url={shownUrl(agentId, fileId)} alt={caption || activity.detail} caption={caption} />}

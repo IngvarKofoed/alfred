@@ -28,7 +28,7 @@ writeFileSync(
 process.env.MODELS_FILE = modelsFile;
 
 const { db } = await import('./db/client.js');
-const { agents, compactions, messages, taskRuns, tasks } = await import('./db/schema.js');
+const { agents, compactions, messages, screenings, taskRuns, tasks } = await import('./db/schema.js');
 const { parseRange, usageReport, usageSince } = await import('./usage.js');
 const { chatCostToday, taskCostToday } = await import('./cost.js');
 const { startOfLocalDay } = await import('./time.js');
@@ -90,6 +90,24 @@ async function run(taskId: string, agentId: string, u: Usage = {}) {
     outputTokens: u.outputTokens ?? null,
     cost: u.cost ?? null,
     startedAt: u.createdAt ?? at(HOUR),
+  });
+}
+
+async function screened(agentId: string, u: Usage & { kind?: 'chat' | 'task'; taskId?: string } = {}) {
+  await db.insert(screenings).values({
+    agentId,
+    kind: u.kind ?? 'chat',
+    taskId: u.taskId ?? null,
+    toolCallId: randomUUID(),
+    toolName: 'fetch_page',
+    source: 'Read a page',
+    verdict: 'pass',
+    provider: 'anthropic',
+    model: 'priced',
+    inputTokens: u.inputTokens ?? null,
+    outputTokens: u.outputTokens ?? null,
+    cost: u.cost ?? null,
+    createdAt: u.createdAt ?? at(HOUR),
   });
 }
 
@@ -270,7 +288,7 @@ describe('usageReport', () => {
       ['Charlie', 'Alpha', 'Bravo'],
     );
     assert.deepEqual(
-      r.agents[0]!.rows.map((x) => (x.kind === 'chat' ? 'Chat' : x.title)),
+      r.agents[0]!.rows.map((x) => (x.kind === 'chat' ? 'Chat' : x.kind === 'task' ? x.title : 'Screening')),
       ['Chat', 'Zeta', 'Alpha task', 'Beta task'],
     );
   });
@@ -296,5 +314,64 @@ describe('usageReport', () => {
     await db.update(agents).set({ icon: 'mail', hue: 178 }).where(eq(agents.id, a.id));
     r = await usageReport('today', now);
     assert.deepEqual([r.agents[0]!.icon, r.agents[0]!.hue], ['mail', 178]);
+  });
+});
+
+describe('screening', () => {
+  beforeEach(async () => {
+    await db.delete(agents);
+  });
+
+  test('each agent gets a Screening row that sums its screenings; it is in the agent total and the overall total', async () => {
+    const a = await makeAgent('A');
+    const b = await makeAgent('B');
+    await answer(a.id, { inputTokens: 100, outputTokens: 10, cost: 0.01 });
+    await screened(a.id, { inputTokens: 1000, outputTokens: 100, cost: 0.004 });
+    await screened(a.id, { inputTokens: 500, outputTokens: 50, cost: 0.002, kind: 'task' });
+    await screened(a.id, { inputTokens: 7, cost: 0.5, createdAt: at(-HOUR) }); // yesterday
+    await screened(b.id, { inputTokens: 300, outputTokens: 30, cost: 0.001 });
+    const r = await usageReport('today', now);
+    const get = (id: string) => r.agents.find((x) => x.id === id)!;
+    const rowA = get(a.id).rows.find((x) => x.kind === 'screening');
+    assert.deepEqual(rowA, { kind: 'screening', inputTokens: 1500, outputTokens: 150, cost: 0.006, unpriced: false });
+    assert.equal(get(a.id).rows.at(-1)!.kind, 'screening');
+    assert.equal(get(a.id).total.cost, 0.016);
+    assert.equal(get(a.id).total.inputTokens, 1600);
+    // Counted for the agent it screened for; an agent with only screening shows up.
+    assert.deepEqual(get(b.id).rows.find((x) => x.kind === 'screening'), { kind: 'screening', inputTokens: 300, outputTokens: 30, cost: 0.001, unpriced: false });
+    assert.equal(r.total.cost, 0.017);
+    // Yesterday's screening is in 7d.
+    const week = await usageReport('7d', now);
+    assert.equal(week.agents.find((x) => x.id === a.id)!.rows.find((x) => x.kind === 'screening')!.inputTokens, 1507);
+  });
+
+  test('an agent without screenings has no Screening row; an unpriced screening flags its row', async () => {
+    const a = await makeAgent('A');
+    const b = await makeAgent('B');
+    await answer(a.id, { inputTokens: 1, cost: 0.01 });
+    await screened(b.id, { inputTokens: 40, outputTokens: 4, cost: null });
+    const r = await usageReport('today', now);
+    assert.ok(!r.agents.find((x) => x.id === a.id)!.rows.some((x) => x.kind === 'screening'));
+    const row = r.agents.find((x) => x.id === b.id)!.rows.find((x) => x.kind === 'screening')!;
+    assert.deepEqual(row, { kind: 'screening', inputTokens: 40, outputTokens: 4, cost: 0, unpriced: true });
+  });
+
+  test("taskCostToday adds today's task-kind screening cost, not chat-kind or earlier days", async () => {
+    const a = await makeAgent();
+    const t = await makeTask(a.id);
+    await run(t.id, a.id, { inputTokens: 5, cost: 0.2 });
+    assert.equal(await taskCostToday(a.id, now), 0.2);
+    await screened(a.id, { kind: 'task', taskId: t.id, inputTokens: 1, cost: 0.03 });
+    await screened(a.id, { kind: 'task', inputTokens: 1, cost: 0.02 });
+    await screened(a.id, { kind: 'chat', inputTokens: 1, cost: 0.4 });
+    await screened(a.id, { kind: 'task', inputTokens: 1, cost: 0.9, createdAt: at(-HOUR) });
+    const total = await taskCostToday(a.id, now);
+    assert.equal(Math.round(total * 1e6) / 1e6, 0.25);
+    // Another agent's screening doesn't count.
+    const b = await makeAgent('B');
+    await screened(b.id, { kind: 'task', inputTokens: 1, cost: 1 });
+    assert.equal(Math.round((await taskCostToday(a.id, now)) * 1e6) / 1e6, 0.25);
+    // Screening alone, with no task run, still counts toward the cap.
+    assert.equal(await taskCostToday(b.id, now), 1);
   });
 });

@@ -41,6 +41,8 @@ export function Approvals({ onRefresh }: { /** For the badge. */ onRefresh: () =
       details={a.details}
       status={a.status}
       reason={a.reason}
+      agentId={a.agentId}
+      screening={a.screening}
       onDecided={() => void reload()}
       origin={
         <>

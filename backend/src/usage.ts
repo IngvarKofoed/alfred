@@ -5,7 +5,7 @@
  */
 import { and, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from './db/client.js';
-import { agents, compactions, messages, taskRuns, tasks } from './db/schema.js';
+import { agents, compactions, messages, screenings, taskRuns, tasks } from './db/schema.js';
 import { startOfLocalDay, startOfLocalDayBefore, timeZone } from './time.js';
 
 export const USAGE_RANGES = ['today', '7d', '30d'] as const;
@@ -15,6 +15,8 @@ type TaskStatus = (typeof tasks.status.enumValues)[number];
 export type UsageCell = { inputTokens: number; outputTokens: number; cost: number; unpriced: boolean };
 export type UsageRow =
   | ({ kind: 'chat' } & UsageCell)
+  /** The screener's cost for this agent (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md); only when there was any. */
+  | ({ kind: 'screening' } & UsageCell)
   | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell);
 export type UsageAgent = {
   id: string;
@@ -76,7 +78,7 @@ const ENDED: TaskStatus[] = ['done', 'failed', 'cancelled'];
 export async function usageReport(range: UsageRange, now: Date): Promise<UsageResponse> {
   const since = usageSince(range, now);
 
-  const [chatRows, compactionRows, runRows, agentRows] = await Promise.all([
+  const [chatRows, compactionRows, runRows, agentRows, screeningRows] = await Promise.all([
     db
       .select({ agentId: messages.agentId, ...aggregates(messages) })
       .from(messages)
@@ -93,7 +95,13 @@ export async function usageReport(range: UsageRange, now: Date): Promise<UsageRe
       .where(gte(taskRuns.startedAt, since))
       .groupBy(taskRuns.agentId, taskRuns.taskId),
     db.select({ id: agents.id, name: agents.name, provider: agents.provider, model: agents.model, icon: agents.icon, hue: agents.hue }).from(agents),
+    db
+      .select({ agentId: screenings.agentId, ...aggregates(screenings) })
+      .from(screenings)
+      .where(gte(screenings.createdAt, since))
+      .groupBy(screenings.agentId),
   ]);
+  const screening = new Map(screeningRows.map((r) => [r.agentId, cell(r)]));
 
   const runTaskIds = runRows.map((r) => r.taskId);
   const live = inArray(tasks.status, ['active', 'paused']);
@@ -120,7 +128,12 @@ export async function usageReport(range: UsageRange, now: Date): Promise<UsageRe
   for (const a of agentRows) {
     const taskList = (tasksByAgent.get(a.id) ?? []) as Extract<UsageRow, { kind: 'task' }>[];
     taskList.sort((x, y) => y.cost - x.cost || x.title.localeCompare(y.title));
-    const rows: UsageRow[] = [{ kind: 'chat', ...(chat.get(a.id) ?? zero()) }, ...taskList];
+    const screened = screening.get(a.id);
+    const rows: UsageRow[] = [
+      { kind: 'chat', ...(chat.get(a.id) ?? zero()) },
+      ...taskList,
+      ...(screened && hasUsage(screened) ? [{ kind: 'screening' as const, ...screened }] : []),
+    ];
     const agentTotal = rows.reduce<UsageCell>((sum, r) => add(sum, r), zero());
     if (!hasUsage(agentTotal)) continue;
     total = add(total, agentTotal);
