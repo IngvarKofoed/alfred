@@ -124,6 +124,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .finished summary { cursor: pointer; color: var(--muted); }
 .finished-list { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 0.9rem; }
 .runs { display: flex; flex-direction: column; gap: 0.75rem; }
+.task-details { margin: 0; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
+.task-details dt { color: var(--muted); font-size: 0.8rem; margin-top: 0.4rem; }
+.task-details dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .runs > button { align-self: flex-start; }
 .run { border-top: 1px solid var(--border); padding-top: 0.6rem; }
 .run-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; color: var(--muted); font-size: 0.8rem; margin-bottom: 0.3rem; }

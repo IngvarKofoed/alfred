@@ -79,6 +79,7 @@ export function Tasks({ list, error, model, reload }: Props) {
 
 function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -144,6 +145,9 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
       {error && <p className="error">{error}</p>}
 
       <div className="task-actions">
+        <button type="button" aria-expanded={details} onClick={() => setDetails(!details)}>
+          {details ? 'Hide details' : 'Show details'}
+        </button>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Hide runs' : 'Show runs'}
         </button>
@@ -203,6 +207,14 @@ function TaskCard({ task, reload }: { task: Task; reload: () => Promise<void> })
         </button>
       </div>
 
+      {details && (
+        <dl className="task-details">
+          <dt>Instructions</dt>
+          <dd>{task.instructions}</dd>
+          <dt>Notes</dt>
+          <dd>{task.notes || <span className="empty">None yet. The agent keeps notes here between runs.</span>}</dd>
+        </dl>
+      )}
       {open && <Runs task={task} reload={reload} />}
     </section>
   );
