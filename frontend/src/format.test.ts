@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ago } from './format';
+import { ago, minutes } from './format';
 
 // Local times, so "Yesterday" means the calendar day before in whatever zone the test runs.
 const now = new Date(2026, 11, 24, 10, 0).getTime();
@@ -30,4 +30,9 @@ test('older is a date, with the year only when it differs', () => {
   assert.match(d, /20/);
   assert.doesNotMatch(d, /2026/);
   assert.match(ago(at(2025, 11, 20, 8, 0), now), /2025/);
+});
+
+test('voice minutes have one decimal', () => {
+  assert.equal(minutes(192), '3.2 min');
+  assert.equal(minutes(0), '0.0 min');
 });

@@ -14,6 +14,10 @@
       { "id": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "price": { "input": 8, "output": 40 }, "contextWindow": 1050000 },
       { "id": "gpt-6-luna", "name": "GPT-6 Luna", "price": { "input": 0.1, "output": 0.5 }, "contextWindow": 1050000 },
       { "id": "gpt-5.6", "name": "GPT-5.6" }
+    ],
+    "stt": [
+      { "id": "gpt-4o-transcribe", "name": "GPT-4o Transcribe", "price": { "perMinute": 0.006 } },
+      { "id": "gpt-4o-mini-transcribe", "name": "GPT-4o mini Transcribe", "price": { "perMinute": 0.003 } }
     ]
   },
   "google": {
@@ -23,6 +27,12 @@
       { "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "price": { "input": 1.5, "output": 7.5 }, "contextWindow": 1048576 },
       { "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "price": { "input": 1.5, "output": 7.5 }, "contextWindow": 1048576 },
       { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash" }
+    ]
+  },
+  "elevenlabs": {
+    "name": "ElevenLabs",
+    "stt": [
+      { "id": "scribe_v3", "name": "Scribe v3", "price": { "perMinute": 0.00333 } }
     ]
   }
 }

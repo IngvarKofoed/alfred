@@ -21,6 +21,11 @@ export function tokens(n: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`;
 }
 
+/** Minutes of audio with one decimal: 3.2 min. */
+export function minutes(seconds: number): string {
+  return `${(seconds / 60).toFixed(1)} min`;
+}
+
 /** How long ago, short: "now", "3 min", "1 h", "Yesterday", or a date. */
 export function ago(iso: string, now: number = Date.now()): string {
   const then = new Date(iso);

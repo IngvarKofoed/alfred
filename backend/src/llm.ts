@@ -38,13 +38,18 @@ export type ProviderId = keyof typeof providers;
 /** USD per million tokens. */
 export type Price = { input: number; output: number };
 
-type ModelsFile = Record<string, { name: string; models: { id: string; name: string; price?: Price; contextWindow?: number }[] }>;
+/** One provider entry. `models` are LLMs; `stt` (speech.ts) are speech-to-text models. Either may be missing. */
+export type ModelsFile = Record<string, {
+  name: string;
+  models?: { id: string; name: string; price?: Price; contextWindow?: number }[];
+  stt?: { id: string; name: string; price?: { perMinute?: number } }[];
+}>;
 
 /** The context window assumed for a model without `contextWindow` in config/models.json. */
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 
 const modelsFile = process.env.MODELS_FILE ?? resolve(import.meta.dirname, '../../config/models.json');
-const modelsConfig = JSON.parse(readFileSync(modelsFile, 'utf8')) as ModelsFile;
+export const modelsConfig = JSON.parse(readFileSync(modelsFile, 'utf8')) as ModelsFile;
 
 export function isProvider(p: string): p is ProviderId {
   return Object.hasOwn(providers, p);
@@ -72,7 +77,7 @@ export function levelsFor(provider: ProviderId, modelId: string): Level[] {
 /** The model's price from config/models.json, if it has a valid one. */
 export function priceFor(provider: string, modelId: string): Price | undefined {
   const entry = Object.hasOwn(modelsConfig, provider) ? modelsConfig[provider] : undefined;
-  const price = entry?.models.find((m) => m.id === modelId)?.price;
+  const price = entry?.models?.find((m) => m.id === modelId)?.price;
   const valid = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
   return price && valid(price.input) && valid(price.output) ? { input: price.input, output: price.output } : undefined;
 }
@@ -80,7 +85,7 @@ export function priceFor(provider: string, modelId: string): Price | undefined {
 /** The model's context window in tokens, from config/models.json, or DEFAULT_CONTEXT_WINDOW. */
 export function contextWindowFor(provider: string, modelId: string): number {
   const entry = Object.hasOwn(modelsConfig, provider) ? modelsConfig[provider] : undefined;
-  const n = entry?.models.find((m) => m.id === modelId)?.contextWindow;
+  const n = entry?.models?.find((m) => m.id === modelId)?.contextWindow;
   return typeof n === 'number' && Number.isFinite(n) && n >= 1_000 ? Math.floor(n) : DEFAULT_CONTEXT_WINDOW;
 }
 
@@ -111,7 +116,7 @@ export function availableProviders(): ProviderOption[] {
     .map(([id, p]) => ({
       id,
       name: p.name,
-      models: p.models.map((m) => ({
+      models: (p.models ?? []).map((m) => ({
         ...m,
         levels: levelsFor(id, m.id),
         contextWindow: contextWindowFor(id, m.id),

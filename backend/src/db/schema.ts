@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, customType, index, integer, jsonb, numeric, pgTable, primaryKey, smallint, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, customType, index, integer, jsonb, numeric, pgTable, primaryKey, real, smallint, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { Source, StoredPart } from '../activity.js';
 
 export type RiskLevel = 'read' | 'write-local' | 'consequential';
@@ -49,6 +49,12 @@ export const agents = pgTable('agents', {
   secondProvider: text('second_provider'),
   secondModel: text('second_model'),
   secondLevel: text('second_level'),
+  /**
+   * Voice input (docs/specs/2026-12-25-voice-input-in-chat.md): the speech-to-text model from the
+   * `stt` lists in config/models.json. Both null: Off.
+   */
+  sttProvider: text('stt_provider'),
+  sttModel: text('stt_model'),
   /** When the browser-and-screening defaults were applied (once per agent; null retries at the next boot). */
   zoneDefaultsAt: timestamp('zone_defaults_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -557,6 +563,27 @@ export const screenings = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('screenings_agent_created_idx').on(t.agentId, t.createdAt), index('screenings_tool_call_idx').on(t.toolCallId)],
+);
+
+/**
+ * One speech-to-text call that returned a transcript, blank included: the Voice cost record
+ * (docs/specs/2026-12-25-voice-input-in-chat.md). The audio itself is never stored.
+ */
+export const transcriptions = pgTable(
+  'transcriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    seconds: real('seconds').notNull(),
+    /** USD; null when the model has no price in config/models.json. */
+    cost: numeric('cost', { precision: 12, scale: 6, mode: 'number' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('transcriptions_agent_created_idx').on(t.agentId, t.createdAt)],
 );
 
 export type Screening = typeof screenings.$inferSelect;

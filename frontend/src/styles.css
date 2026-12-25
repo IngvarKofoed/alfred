@@ -495,6 +495,14 @@ pre.file-preview { background: var(--bg); border-radius: var(--r-sm); padding: 0
 .composer { background: var(--bg); }
 .composer textarea { resize: none; field-sizing: content; max-height: 40vh; min-height: 44px; border-radius: 22px; padding: 0.6rem 1rem; }
 .composer button { border-radius: 22px; min-width: 64px; }
+.composer button.mic, .composer button.mic-cancel { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; min-width: 44px; padding-inline: 0.7rem; }
+.composer button.mic-cancel { min-width: 44px; padding-inline: 0; }
+.composer button.mic.recording { background: var(--danger); border-color: var(--danger); color: #2a0d0b; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 76px; }
+.composer .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: rec-pulse 1.2s ease-in-out infinite; }
+.composer .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--muted); animation: spin 0.8s linear infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .composer .rec-dot, .composer .spinner { animation: none; } }
 
 /* Mobile: one pane at a time. The 720px breakpoint is duplicated in the theme-color script in index.html. */
 @media (max-width: 720px) {

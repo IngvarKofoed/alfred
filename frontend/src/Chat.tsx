@@ -2,9 +2,12 @@ import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AnswerParts } from './AnswerParts';
-import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption } from './api';
+import { api, modelName, type Agent, type ChatMessage, type Compaction, type ProviderOption, type SttProvider } from './api';
+import { MicIcon, XIcon } from './icons';
 import { levelLabel } from './ModelPicker';
+import { formatElapsed } from './recorder';
 import { useRefresh } from './refresh';
+import { useRecorder } from './useRecorder';
 
 type Props = {
   agent: Agent;
@@ -125,15 +128,43 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
     wasBusy.current = busy;
   }, [busy, onAnswered]);
 
+  const send = (text: string) => {
+    clearError();
+    setVoiceError(undefined);
+    latest.current.sends++;
+    void sendMessage({ text });
+  };
+
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     const text = input.trim();
-    if (!text || busy) return;
-    clearError();
-    latest.current.sends++;
-    void sendMessage({ text });
+    // Not while recording or transcribing: an answer would start under the recording.
+    if (!text || busy || recorder.state !== 'idle') return;
+    send(text);
     setInput('');
   };
+
+  // The mic shows only when the agent's voice model is one the server still offers.
+  const [stt, setStt] = useState<SttProvider[]>([]);
+  useEffect(() => {
+    api.sttModels().then(setStt, () => undefined);
+  }, []);
+  const voice =
+    Boolean(agent.sttProvider && agent.sttModel) &&
+    stt.some((p) => p.id === agent.sttProvider && p.models.some((m) => m.id === agent.sttModel));
+  const [voiceError, setVoiceError] = useState<string>();
+  const recorder = useRecorder({
+    agentId: agent.id,
+    onText: (text) => {
+      // A transcript with nothing in it is as good as nothing said.
+      if (!text.trim()) return setVoiceError('No speech was heard.');
+      // An answer began meanwhile (not from this box: Send is blocked while recording). Keep the
+      // paid-for transcript in the box to send when it ends, rather than dropping it.
+      if (latest.current.busy) return setInput((typed) => (typed.trim() ? `${typed.trimEnd()} ${text.trim()}` : text.trim()));
+      send(text.trim());
+    },
+    onError: setVoiceError,
+  });
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -173,6 +204,7 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
         ))}
         {dividers.get(messages.length)?.map((c) => <Divider key={c.id} compaction={c} />)}
         {status === 'submitted' && <div className="message assistant pending">…</div>}
+        {voiceError && !error && <p className="error">{voiceError}</p>}
         {error && <p className="error">{error.message}</p>}
         <div ref={bottom} />
       </div>
@@ -185,6 +217,36 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
           placeholder={`Message ${agent.name}`}
           rows={1}
         />
+        {voice && !busy && recorder.state === 'idle' && (
+          <button
+            type="button"
+            className="mic"
+            aria-label="Record a voice message"
+            onClick={() => {
+              setVoiceError(undefined);
+              void recorder.start();
+            }}
+          >
+            <MicIcon size={20} />
+          </button>
+        )}
+        {/* Once started, a recording keeps its controls even if an answer begins. */}
+        {voice && recorder.state === 'recording' && (
+          <>
+            <button type="button" className="mic recording" aria-label="Stop and send" onClick={recorder.stopAndSend}>
+              <span className="rec-dot" aria-hidden="true" />
+              {formatElapsed(recorder.elapsed)}
+            </button>
+            <button type="button" className="mic-cancel" aria-label="Discard the recording" onClick={recorder.cancel}>
+              <XIcon size={18} />
+            </button>
+          </>
+        )}
+        {voice && recorder.state === 'transcribing' && (
+          <button type="button" className="mic" disabled aria-label="Transcribing">
+            <span className="spinner" aria-hidden="true" />
+          </button>
+        )}
         {busy ? (
           <button
             type="button"
@@ -197,7 +259,7 @@ export function Chat({ agent, initialMessages, initialCompactions, providers, on
             Stop
           </button>
         ) : (
-          <button type="submit" className="primary" disabled={!input.trim()}>
+          <button type="submit" className="primary" disabled={!input.trim() || recorder.state !== 'idle'}>
             Send
           </button>
         )}

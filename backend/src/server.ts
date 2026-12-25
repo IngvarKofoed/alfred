@@ -47,6 +47,7 @@ import { deleteSubscription, pushPublicKey, saveSubscription, unreadSql } from '
 import { errorText } from './runner.js';
 import { checkToolRisk, toolList } from './risk.js';
 import { resumeTime } from './schedule.js';
+import { speechRoutes, sttRefusal } from './speech.js';
 import { unlockTask, userEditPatch } from './taskTools.js';
 import { createScheduler, taskMemory } from './scheduler.js';
 import { secretKey } from './secrets.js';
@@ -107,6 +108,9 @@ const agentInput = z.object({
   /** The tile's look; null is the letter and the hashed colour (docs/specs/2026-12-24-choose-an-icon-and-colour-for-each-agent.md). */
   icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable().default(null),
   hue: z.number().int().min(0).max(359).nullable().default(null),
+  /** Voice input's speech-to-text model, as a pair; both null is Off (docs/specs/2026-12-25-voice-input-in-chat.md). */
+  sttProvider: z.string().min(1).nullable().default(null),
+  sttModel: z.string().min(1).nullable().default(null),
 });
 
 /** Like agentInput, but without defaults: a field left out of a PATCH must stay unchanged. */
@@ -126,6 +130,8 @@ const agentPatch = agentInput
     secondLevel: z.string().min(1).nullable(),
     icon: z.string().regex(/^[a-z0-9-]{1,64}$/).nullable(),
     hue: z.number().int().min(0).max(359).nullable(),
+    sttProvider: z.string().min(1).nullable(),
+    sttModel: z.string().min(1).nullable(),
   })
   .partial();
 
@@ -133,6 +139,12 @@ const agentPatch = agentInput
 async function checkScreener(agentId: string | null, before: Parameters<typeof screenerRefusal>[0], patch: Parameters<typeof screenerRefusal>[1]): Promise<void> {
   const browserOn = agentId ? await browsers.current.enabled(agentId) : false;
   const error = screenerRefusal(before, patch, browserOn);
+  if (error) throw new BadRequest(error);
+}
+
+/** 400 when the voice input pair can't be saved (see `sttRefusal`). */
+function checkStt(before: Parameters<typeof sttRefusal>[0], patch: Parameters<typeof sttRefusal>[1]): void {
+  const error = sttRefusal(before, patch);
   if (error) throw new BadRequest(error);
 }
 
@@ -217,6 +229,7 @@ app.post('/api/agents', async (req, reply) => {
   const level = checkSelection(input.provider, input.model, input.level);
   const toolRisk = toolRiskOf(input.toolRisk);
   await checkScreener(null, null, input);
+  checkStt(null, input);
   const [inserted] = await db
     .insert(agents)
     .values({ ...input, level, toolRisk, screeningSince: input.screening ? new Date() : null })
@@ -243,6 +256,7 @@ app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req, reply) => {
   const { toolRisk: riskInput, ...rest } = patch;
   const toolRisk = riskInput === undefined ? undefined : toolRiskOf(riskInput);
   await checkScreener(agent.id, agent, patch);
+  checkStt(agent, patch);
   // "On since": set when screening is turned on, cleared when it's turned off.
   const screeningSince = merged.screening === agent.screening ? undefined : merged.screening ? new Date() : null;
   // Screen outgoing needs screening: turning screening off clears it.
@@ -665,6 +679,7 @@ fileRoutes(app, findAgent);
 
 // The agent's browser: state, actions, the lease and the VNC proxy (docs/specs/2026-12-23-agent-browser.md).
 browserRoutes(app, findAgent);
+speechRoutes(app, findAgent);
 
 // ---------------------------------------------------------------------------
 // Tool risk and approvals (docs/specs/2026-12-22-tool-risk-and-approvals.md)

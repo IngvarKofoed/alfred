@@ -238,6 +238,7 @@ A responsive React/TypeScript (Vite) PWA with:
 - activity history: runs, steps, tool calls, costs
 - an approval inbox
 - a live browser view (noVNC) with Take Control / Return Control
+- voice input in the chat composer: `MediaRecorder` audio goes to `POST /api/agents/:id/transcribe` (the AI SDK's `transcribe`, the agent's `stt` model from `config/models.json`), and the text is sent as an ordinary message; cost per call in `transcriptions` ([spec](specs/2026-12-25-voice-input-in-chat.md))
 
 ## 10. Persistence and scheduling
 

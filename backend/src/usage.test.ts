@@ -28,7 +28,7 @@ writeFileSync(
 process.env.MODELS_FILE = modelsFile;
 
 const { db } = await import('./db/client.js');
-const { agents, compactions, messages, screenings, taskRuns, tasks } = await import('./db/schema.js');
+const { agents, compactions, messages, screenings, taskRuns, tasks, transcriptions } = await import('./db/schema.js');
 const { parseRange, usageReport, usageSince } = await import('./usage.js');
 const { chatCostToday, taskCostToday } = await import('./cost.js');
 const { startOfLocalDay } = await import('./time.js');
@@ -373,5 +373,57 @@ describe('screening', () => {
     assert.equal(Math.round((await taskCostToday(a.id, now)) * 1e6) / 1e6, 0.25);
     // Screening alone, with no task run, still counts toward the cap.
     assert.equal(await taskCostToday(b.id, now), 1);
+  });
+});
+
+describe('voice', () => {
+  beforeEach(async () => {
+    await db.delete(agents);
+  });
+
+  async function voiced(agentId: string, seconds: number, cost: number | null, createdAt = at(HOUR)) {
+    await db.insert(transcriptions).values({ agentId, provider: 'openai', model: 'gpt-4o-transcribe', seconds, cost, createdAt });
+  }
+
+  test('a Voice row sums seconds and cost with zero tokens, after the tasks and before Screening', async () => {
+    const a = await makeAgent('A');
+    const t = await makeTask(a.id, 'T');
+    await run(t.id, a.id, { inputTokens: 5, cost: 0.2 });
+    await screened(a.id, { inputTokens: 10, cost: 0.001 });
+    await voiced(a.id, 90, 0.009);
+    await voiced(a.id, 30, 0.003);
+    await voiced(a.id, 600, 1, at(-HOUR)); // yesterday
+    const r = await usageReport('today', now);
+    const rows = r.agents[0]!.rows;
+    assert.deepEqual(rows.map((x) => x.kind), ['chat', 'task', 'voice', 'screening']);
+    assert.deepEqual(rows[2], { kind: 'voice', seconds: 120, inputTokens: 0, outputTokens: 0, cost: 0.012, unpriced: false });
+    assert.equal(r.agents[0]!.total.cost, 0.213);
+    assert.equal(r.total.cost, 0.213);
+    const week = await usageReport('7d', now);
+    assert.equal(week.agents[0]!.rows.find((x) => x.kind === 'voice')!.cost, 1.012);
+  });
+
+  test('no Voice row without transcriptions in range; an unpriced voice-only agent still shows', async () => {
+    const a = await makeAgent('A');
+    const b = await makeAgent('B');
+    await answer(a.id, { inputTokens: 1, cost: 0.01 });
+    await voiced(a.id, 60, 0.006, at(-HOUR)); // yesterday only
+    await voiced(b.id, 45, null);
+    const r = await usageReport('today', now);
+    assert.ok(!r.agents.find((x) => x.id === a.id)!.rows.some((x) => x.kind === 'voice'));
+    const bAgent = r.agents.find((x) => x.id === b.id)!;
+    assert.deepEqual(bAgent.rows.find((x) => x.kind === 'voice'), { kind: 'voice', seconds: 45, inputTokens: 0, outputTokens: 0, cost: 0, unpriced: true });
+    assert.equal(bAgent.total.unpriced, true);
+  });
+
+  test("transcriptions don't change taskCostToday or chatCostToday", async () => {
+    const a = await makeAgent();
+    const t = await makeTask(a.id);
+    await run(t.id, a.id, { inputTokens: 5, cost: 0.2 });
+    await answer(a.id, { inputTokens: 5, cost: 0.1 });
+    const [task, chat] = [await taskCostToday(a.id, now), await chatCostToday(a.id, now)];
+    await voiced(a.id, 120, 0.5);
+    assert.equal(await taskCostToday(a.id, now), task);
+    assert.equal(await chatCostToday(a.id, now), chat);
   });
 });

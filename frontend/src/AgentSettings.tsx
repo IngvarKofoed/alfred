@@ -9,6 +9,7 @@ import {
   type ConnectorInfo,
   type ProviderOption,
   type RiskLevel,
+  type SttProvider,
   type Tool,
 } from './api';
 import { Browser } from './Browser';
@@ -17,6 +18,7 @@ import { Connectors } from './connectors/Connectors';
 import { ModelPicker } from './ModelPicker';
 import { Monogram, monogramHue } from './Monogram';
 import { ScreeningSettings } from './Screening';
+import { parseSttValue, sttOptions, sttValue } from './sttOptions';
 import { noTasksText } from './tasks';
 
 const RISK_LABELS: Record<RiskLevel, string> = {
@@ -36,6 +38,41 @@ type Props = {
   onDeleted: (id: string) => void;
   onCancel: () => void;
 };
+
+function VoiceInput({
+  providers,
+  form,
+  onChange,
+}: {
+  providers: SttProvider[];
+  form: AgentInput;
+  onChange: (pair: { sttProvider: string | null; sttModel: string | null }) => void;
+}) {
+  const options = sttOptions(providers, { provider: form.sttProvider, model: form.sttModel });
+  if (options.hidden) {
+    return <p className="notice">Voice input needs OPENAI_API_KEY or ELEVENLABS_API_KEY in .env.</p>;
+  }
+  return (
+    <label className="field">
+      <span>Voice input</span>
+      <select
+        value={sttValue(form.sttProvider, form.sttModel)}
+        onChange={(e) => onChange(parseSttValue(e.target.value))}
+      >
+        <option value="">Off</option>
+        {options.groups.map((g) => (
+          <optgroup key={g.provider} label={g.provider}>
+            {g.options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 const searchNames: Record<string, string> = {
   anthropic: 'Anthropic web search',
@@ -66,8 +103,13 @@ export function AgentSettings({ agent, providers, onSaved, onScreeningSaved, onD
   const [tools, setTools] = useState<Tool[]>();
   const [toolsError, setToolsError] = useState<string>();
 
+  const [stt, setStt] = useState<SttProvider[]>();
   const [connectors, setConnectors] = useState<ConnectorInfo[]>();
   const [connectorsError, setConnectorsError] = useState<string>();
+
+  useEffect(() => {
+    api.sttModels().then(setStt, () => setStt([]));
+  }, []);
 
   // Permissions and connectors are set on an existing agent only.
   const editing = Boolean(agent);
@@ -173,6 +215,8 @@ export function AgentSettings({ agent, providers, onSaved, onScreeningSaved, onD
         </label>
 
         <ModelPicker providers={providers} value={form} onChange={(sel) => setForm({ ...form, ...sel })} />
+
+        {stt && <VoiceInput providers={stt} form={form} onChange={(pair) => setForm({ ...form, ...pair })} />}
 
         {tasks && !tasks.ok && <p className="notice">{noTasksText(tasks.reason)}</p>}
 

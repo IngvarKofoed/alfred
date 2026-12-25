@@ -101,6 +101,14 @@ Specified in [specs/2026-12-23-agent-browser.md](specs/2026-12-23-agent-browser.
 - An answer or run with the browser on gets 50 steps instead of 20.
 - The Browser section in settings turns it on and off, shows its status, and has Restart and Delete profile.
 
+### Voice input
+
+Specified in [specs/2026-12-25-voice-input-in-chat.md](specs/2026-12-25-voice-input-in-chat.md).
+
+- A mic button next to Send in the chat: tap to record, tap again (or reach 5:00) to send what you said as your message; X throws the recording away. English only; the audio is never stored.
+- Speech-to-text models are `stt` lists per provider in `config/models.json`, with an optional price per minute: OpenAI's transcription models and ElevenLabs Scribe v3 (`ELEVENLABS_API_KEY`), offered only with the key set. Each agent picks one (or Off, the default) in Settings.
+- `POST /api/agents/:id/transcribe` returns the text; the web app then sends it like typed text. Each transcription's cost shows as a **Voice** row on the Usage screen and doesn't count toward the task budget.
+
 ### Web app
 
 Four screens, responsive for desktop and mobile:

@@ -5,7 +5,7 @@
  */
 import { and, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from './db/client.js';
-import { agents, compactions, messages, screenings, taskRuns, tasks } from './db/schema.js';
+import { agents, compactions, messages, screenings, taskRuns, tasks, transcriptions } from './db/schema.js';
 import { startOfLocalDay, startOfLocalDayBefore, timeZone } from './time.js';
 
 export const USAGE_RANGES = ['today', '7d', '30d'] as const;
@@ -17,7 +17,9 @@ export type UsageRow =
   | ({ kind: 'chat' } & UsageCell)
   /** The screener's cost for this agent (docs/specs/2026-12-24-screen-untrusted-text-before-the-agent-r.md); only when there was any. */
   | ({ kind: 'screening' } & UsageCell)
-  | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell);
+  | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell)
+  /** Speech-to-text, priced per minute (docs/specs/2026-12-25-voice-input-in-chat.md); tokens are zero. Only when there was any. */
+  | ({ kind: 'voice'; seconds: number } & UsageCell);
 export type UsageAgent = {
   id: string;
   name: string;
@@ -78,7 +80,7 @@ const ENDED: TaskStatus[] = ['done', 'failed', 'cancelled'];
 export async function usageReport(range: UsageRange, now: Date): Promise<UsageResponse> {
   const since = usageSince(range, now);
 
-  const [chatRows, compactionRows, runRows, agentRows, screeningRows] = await Promise.all([
+  const [chatRows, compactionRows, runRows, agentRows, screeningRows, voiceRows] = await Promise.all([
     db
       .select({ agentId: messages.agentId, ...aggregates(messages) })
       .from(messages)
@@ -100,8 +102,21 @@ export async function usageReport(range: UsageRange, now: Date): Promise<UsageRe
       .from(screenings)
       .where(gte(screenings.createdAt, since))
       .groupBy(screenings.agentId),
+    db
+      .select({
+        agentId: transcriptions.agentId,
+        seconds: sql<string | number | null>`sum(${transcriptions.seconds})`,
+        cost: sql<string | number | null>`sum(${transcriptions.cost})`,
+        unpriced: sql<boolean | null>`bool_or(${transcriptions.cost} IS NULL)`,
+      })
+      .from(transcriptions)
+      .where(gte(transcriptions.createdAt, since))
+      .groupBy(transcriptions.agentId),
   ]);
   const screening = new Map(screeningRows.map((r) => [r.agentId, cell(r)]));
+  const voice = new Map(
+    voiceRows.map((r) => [r.agentId, { seconds: Number(r.seconds ?? 0), ...cell({ inputTokens: 0, outputTokens: 0, cost: r.cost, unpriced: r.unpriced }) }]),
+  );
 
   const runTaskIds = runRows.map((r) => r.taskId);
   const live = inArray(tasks.status, ['active', 'paused']);
@@ -129,13 +144,16 @@ export async function usageReport(range: UsageRange, now: Date): Promise<UsageRe
     const taskList = (tasksByAgent.get(a.id) ?? []) as Extract<UsageRow, { kind: 'task' }>[];
     taskList.sort((x, y) => y.cost - x.cost || x.title.localeCompare(y.title));
     const screened = screening.get(a.id);
+    const voiced = voice.get(a.id);
     const rows: UsageRow[] = [
       { kind: 'chat', ...(chat.get(a.id) ?? zero()) },
       ...taskList,
+      ...(voiced && voiced.seconds > 0 ? [{ kind: 'voice' as const, ...voiced }] : []),
       ...(screened && hasUsage(screened) ? [{ kind: 'screening' as const, ...screened }] : []),
     ];
     const agentTotal = rows.reduce<UsageCell>((sum, r) => add(sum, r), zero());
-    if (!hasUsage(agentTotal)) continue;
+    // Seconds alone keep an agent in: an unpriced voice-only agent has no tokens or cost.
+    if (!hasUsage(agentTotal) && !(voiced && voiced.seconds > 0)) continue;
     total = add(total, agentTotal);
     result.push({ ...a, total: agentTotal, rows });
   }

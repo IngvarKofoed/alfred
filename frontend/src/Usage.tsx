@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, modelName, type ProviderOption, type UsageCell, type UsageRange, type UsageResponse } from './api';
-import { money, tokens } from './format';
+import { minutes, money, tokens } from './format';
 import { Monogram } from './Monogram';
 import { useRefresh } from './refresh';
 
@@ -106,14 +106,22 @@ export function Usage({ providers }: { providers: ProviderOption[] }) {
                     return (
                       <tr key={r.kind === 'task' ? r.taskId : r.kind} className={r.kind === 'screening' ? 'screening-row' : undefined}>
                         <td>
-                          {r.kind === 'chat' ? 'Chat' : r.kind === 'screening' ? 'Screening' : r.title}
+                          {r.kind === 'chat' ? 'Chat' : r.kind === 'screening' ? 'Screening' : r.kind === 'voice' ? 'Voice' : r.title}
                           {ended && r.kind === 'task' && <span className="ended"> · {r.status}</span>}
                           <span className="sub">
-                            {tokens(r.inputTokens)} in · {tokens(r.outputTokens)} out
+                            {r.kind === 'voice' ? minutes(r.seconds) : `${tokens(r.inputTokens)} in · ${tokens(r.outputTokens)} out`}
                           </span>
                         </td>
-                        <td className="tokens-col">{tokens(r.inputTokens)}</td>
-                        <td className="tokens-col">{tokens(r.outputTokens)}</td>
+                        {r.kind === 'voice' ? (
+                          <td className="tokens-col" colSpan={2}>
+                            {minutes(r.seconds)}
+                          </td>
+                        ) : (
+                          <>
+                            <td className="tokens-col">{tokens(r.inputTokens)}</td>
+                            <td className="tokens-col">{tokens(r.outputTokens)}</td>
+                          </>
+                        )}
                         <td>
                           <CostText cell={r} />
                         </td>
@@ -125,7 +133,7 @@ export function Usage({ providers }: { providers: ProviderOption[] }) {
             </article>
           ))}
           <p className="usage-note">
-            Chat includes answers, the memory flush and summaries. Screening is the cost of the screener model. Costs come from the prices in config/models.json; provider
+            Chat includes answers, the memory flush and summaries. Screening is the cost of the screener model. Voice is speech-to-text, priced per minute. Costs come from the prices in config/models.json; provider
             search fees aren't included.
           </p>
         </>

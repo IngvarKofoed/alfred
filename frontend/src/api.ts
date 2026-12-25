@@ -38,6 +38,9 @@ export type Agent = {
   secondLevel: string | null;
   /** When screening was last turned on. */
   screeningSince: string | null;
+  /** Voice input's speech-to-text model; both null is Off (docs/specs/2026-12-25-voice-input-in-chat.md). */
+  sttProvider: string | null;
+  sttModel: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -45,6 +48,9 @@ export type Agent = {
 export type AgentInput = Pick<Agent, 'name' | 'instructions' | 'provider' | 'model' | 'level' | 'webAccess' | 'icon' | 'hue'> & {
   dailyBudgetUsd: number;
   toolRisk?: Record<string, RiskLevel>;
+  /** Sent as a pair: both null is Off. Left out, the stored pair stays. */
+  sttProvider?: string | null;
+  sttModel?: string | null;
 };
 
 export type ScreeningInput = {
@@ -318,6 +324,9 @@ export type ModelOption = {
 };
 export type ProviderOption = { id: string; name: string; models: ModelOption[] };
 
+/** A speech-to-text provider whose key is set, from `GET /api/stt-models`. `priced`: has a price per minute. */
+export type SttProvider = { id: string; name: string; models: { id: string; name: string; priced: boolean }[] };
+
 export type MemoryAction = 'view' | 'create' | 'str_replace' | 'insert' | 'delete' | 'rename';
 
 /** One thing the agent did (web search, page read, memory, history, connector, computer or browser use, compaction), shown as a row in the answer. */
@@ -464,7 +473,9 @@ export type UsageRange = 'today' | '7d' | '30d';
 export type UsageRow =
   | ({ kind: 'chat' } & UsageCell)
   | ({ kind: 'task'; taskId: string; title: string; status: TaskStatus } & UsageCell)
-  | ({ kind: 'screening' } & UsageCell);
+  | ({ kind: 'screening' } & UsageCell)
+  /** Speech-to-text; tokens are zero, `seconds` is what was transcribed. */
+  | ({ kind: 'voice'; seconds: number } & UsageCell);
 export type UsageResponse = {
   range: UsageRange;
   /** ISO, the local midnight the range starts at. */
@@ -526,8 +537,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+/**
+ * Transcribes one recording with the agent's voice input model (docs/specs/2026-12-25-voice-input-in-chat.md).
+ * The raw Blob goes as the body with its own type; `seconds` is the client's timer, used when the
+ * provider doesn't report a duration. Throws an ApiError with the server's message.
+ */
+async function transcribe(agentId: string, blob: Blob, seconds: number): Promise<{ text: string }> {
+  const res = await fetch(`/api/agents/${agentId}/transcribe?seconds=${encodeURIComponent(seconds.toFixed(2))}`, {
+    method: 'POST',
+    headers: { 'content-type': blob.type || 'audio/webm' },
+    body: blob,
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(body.error ?? `${res.status} ${res.statusText}`, res.status, body.error);
+  }
+  return (await res.json()) as { text: string };
+}
+
 export const api = {
   models: () => request<ProviderOption[]>('/models'),
+  sttModels: () => request<SttProvider[]>('/stt-models'),
+  transcribe,
   agents: () => request<Agent[]>('/agents'),
   createAgent: (input: AgentInput) => request<Agent>('/agents', { method: 'POST', body: JSON.stringify(input) }),
   updateAgent: (id: string, patch: Partial<AgentInput> | Partial<ScreeningInput>) =>
