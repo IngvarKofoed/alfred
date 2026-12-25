@@ -31,7 +31,7 @@ import { historyTools } from './historySearch.js';
 import { contextWindowFor, resolveModel, taskSupport } from './llm.js';
 import { memoryPrompt, memoryTool, WEB_WRITE_BLOCK } from './memory.js';
 import { answerError, errorText, isPaused, maxStepsFor, mergeTools, runAnswer } from './runner.js';
-import { newScreenContext, type ScreenContext, screenerOf, screenTools } from './screener.js';
+import { cleanTools, newScreenContext, type ScreenContext, screenerOf, screenTools } from './screener.js';
 import { chatTaskTools, openTasks, tasksPrompt } from './taskTools.js';
 import { canMixTools, toolsFor } from './tools.js';
 
@@ -110,7 +110,9 @@ export function chatTools(
       : undefined,
     hasMemoryTools(agent) ? historyTools(agent.id) : undefined,
   );
-  return screen ? screenTools(tools, screen) : tools;
+  // Cleaned under screening, so the screener and the agent read the same cleaned text.
+  const cleaned = cleanTools(tools);
+  return screen ? screenTools(cleaned, screen) : cleaned;
 }
 
 export type ChatWriter = { write: (chunk: UIMessageChunk<Record<string, unknown>, ChatDataTypes>) => void };

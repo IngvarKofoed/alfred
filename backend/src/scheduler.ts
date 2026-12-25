@@ -30,7 +30,7 @@ import { memoryPrompt, memoryTool } from './memory.js';
 import { notify } from './notify.js';
 import type { ModelMessage } from 'ai';
 import { errorText, isPaused, mergeTools, runAnswer, type RunningAnswer } from './runner.js';
-import { clearOldPasses, newScreenContext, screenerOf, screenTools } from './screener.js';
+import { cleanTools, clearOldPasses, newScreenContext, screenerOf, screenTools } from './screener.js';
 import { afterBudgetSkip, afterRun, isScheduledRun, type RunEnd } from './schedule.js';
 import { runTaskTools } from './taskTools.js';
 import { localTime, sentStamp, startOfLocalDay } from './time.js';
@@ -704,7 +704,8 @@ export async function modelRun(ctx: RunContext): Promise<RunOutput> {
       },
     }),
   );
-  const tools = screen ? screenTools(allTools, screen) : allTools;
+  const cleaned = cleanTools(allTools);
+  const tools = screen ? screenTools(cleaned, screen) : cleaned;
   const describe = withBrowserCard(agent.id, withExecCard(connectorDescriber(agent.id, pinned)));
   const gate = computer ? workspaceGate(agent.id) : undefined;
   // This run's summary and notifications are shown to the next run, like its notes: after private

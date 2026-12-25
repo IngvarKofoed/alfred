@@ -949,3 +949,41 @@ describe('default on', () => {
     assert.deepEqual(actCalls, []);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Invisible padding (docs/specs/2026-12-25-strip-invisible-padding-before-screening.md)
+
+describe('untrusted results are cleaned of invisible padding, with screening on or off', () => {
+  const PAD = Array.from({ length: 40 }, () => '\u200C\u200B\u200D\u200E\u200F\uFEFF').join('\u00A0');
+  const TAG_HELLO = [...'hello'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+  const PADDED = `Your login code is ready.\n${PAD}\nSee you soon.${TAG_HELLO}`;
+  const RUN3 = /[\u200B-\u200F\u034F\u00AD\u2060-\u2064\uFEFF]{3}/;
+
+  test('screening off: the agent reads the cleaned body with [hidden text: hello]', async () => {
+    const agent = await mailAgent({ screened: false });
+    mail.body = PADDED;
+    queue = [calling(callTool('mail_read')), say('Done.')];
+    const r = await runDirect(agent, { screen: false });
+    assert.equal(r.outcome.error, null);
+    const seen = promptText(calls[1]);
+    assert.ok(seen.includes('[hidden text: hello]'), seen);
+    assert.ok(seen.includes('See you soon.'));
+    assert.ok(!/(\\u200[b-f]|\\ufeff|[\u200B-\u200F\uFEFF])/i.test(seen), 'no invisible characters reach the agent');
+    assert.equal((await screeningsOf(agent.id)).length, 0);
+  });
+
+  test('screening on: the screenings row stores [hidden text: hello] and no padding run', async () => {
+    const agent = await mailAgent();
+    mail.body = PADDED;
+    queue = [calling(callTool('mail_read')), say('Done.')];
+    const r = await runDirect(agent);
+    assert.equal(r.outcome.error, null);
+    const rows = await screeningsOf(agent.id);
+    assert.equal(rows.length, 1);
+    const stored = JSON.stringify(rows[0]!.output);
+    const body = (rows[0]!.output as { body: string }).body;
+    assert.ok(body.includes('[hidden text: hello]'), stored);
+    assert.ok(!RUN3.test(body));
+    assert.ok(screenerPrompts.some((p) => p.includes('[hidden text: hello]')), 'the screener read the cleaned text');
+  });
+});

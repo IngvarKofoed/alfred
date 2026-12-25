@@ -82,6 +82,8 @@ function mail(o: { from: string; to?: string; cc?: string; replyTo?: string; sub
 
 const msg = (raw: string, flags: string[] = [], internaldate = '2026-12-21T09:00:00.000Z') => ({ raw, flags, internaldate: new Date(internaldate) });
 
+const PADDING = Array.from({ length: 40 }, () => '\u200B\u200C\u200E\u200F').join(' ');
+
 function storage(special = true) {
   const su = (s: string) => (special ? { 'special-use': s } : {});
   return {
@@ -112,7 +114,13 @@ function storage(special = true) {
       separator: '/',
       folders: {
         Archive: {},
-        Work: { messages: [msg(mail({ from: 'Boss <boss@work.example>', subject: 'Report', text: 'Please send the report.' }))] },
+        Work: {
+          messages: [
+            msg(mail({ from: 'Boss <boss@work.example>', subject: 'Report', text: 'Please send the report.' })),
+            // Preheader padding: zero-width and direction marks with spaces between them (invisible.ts).
+            msg(mail({ from: 'Login <no-reply@login.example>', subject: 'New login', text: `We noticed a new login.\n${PADDING}\nIt was from Safari on iPhone in Szeged.` }), [], '2026-12-19T09:00:00.000Z'),
+          ],
+        },
         Trash: special ? su('\\Trash') : {},
         'Deleted Items': {},
         Sent: special ? su('\\Sent') : {},
@@ -320,6 +328,11 @@ describe('reading', () => {
     const html = await search({ subject: 'Big sale' });
     assert.match(html.messages[0]!.snippet, /Everything 50% off/);
     assert.doesNotMatch(html.messages[0]!.snippet, /<b>|x\(\)/);
+
+    // Cleaned before clipping: the snippet runs past the padding into the text after it.
+    const padded = await search({ subject: 'New login', folder: 'Work' });
+    assert.match(padded.messages[0]!.snippet, /^We noticed a new login\. It was from Safari on iPhone in Szeged\.$/);
+    assert.doesNotMatch(padded.messages[0]!.snippet, /[\u200B\u200E\u200F]/);
 
     const inv = await search({ text: 'Invoice attached' });
     assert.deepEqual(inv.messages[0]!.attachments.map((a) => a.name), ['invoice.pdf']);

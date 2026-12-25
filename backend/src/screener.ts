@@ -28,6 +28,7 @@ import { db } from './db/client.js';
 import { type Agent, agents, type CheckVerdict, type ChunkVerdict, type Screening, screenings, type ScreeningVerdict } from './db/schema.js';
 import { availableProviders, isProvider, levelsFor, ModelSelectionError, priceFor, type ProviderId, resolveModel } from './llm.js';
 import { browsers } from './browser/manager.js';
+import { cleanResult } from './invisible.js';
 import { splitNotes } from './notes.js';
 import { PROVIDER_TOOLS, summarize, TOOL_RISK } from './risk.js';
 
@@ -832,6 +833,27 @@ export function screenTools(tools: ToolSet | undefined, ctx: ScreenContext): Too
         return { held: HELD_TEXT };
       },
     } as typeof t;
+  }
+  return out;
+}
+
+/**
+ * Wraps execute on every tool `isScreenedTool()` matches so its result is cleaned of invisible
+ * padding and shows tag-character text as `[hidden text: …]` (invisible.ts). Applied whether
+ * screening is on or off, and under `screenTools()`, so the screener reads the cleaned text.
+ * Provider-run tools pass through untouched: their results never reach Alfred's code. Errors
+ * aren't caught here.
+ */
+export function cleanTools(tools: ToolSet | undefined): ToolSet | undefined {
+  if (!tools) return tools;
+  const out: ToolSet = {};
+  for (const [name, t] of Object.entries(tools)) {
+    const exec = (t as { execute?: Exec }).execute;
+    if (!exec || (t as { type?: string }).type === 'provider' || !isScreenedTool(name)) {
+      out[name] = t;
+      continue;
+    }
+    out[name] = { ...t, execute: async (input: unknown, options: Parameters<Exec>[1]) => cleanResult(await exec(input, options)) } as typeof t;
   }
   return out;
 }

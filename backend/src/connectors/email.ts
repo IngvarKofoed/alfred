@@ -25,6 +25,7 @@ import nodemailer from 'nodemailer';
 import addressparser from 'nodemailer/lib/addressparser';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { z } from 'zod';
+import { cleanText } from '../invisible.js';
 import { alfredOnly } from '../notes.js';
 import { isoInZone, localDateOf, parseTimestamp, timeZone } from '../time.js';
 import { type CallDescription, type ConnectionContext, type Connector, ConnectorError, type Resource } from './types.js';
@@ -806,7 +807,8 @@ async function searchFolder(c: ImapFlow, folder: string, query: Record<string, u
       const key = part.part ?? '1';
       const got = await c.fetchOne(String(m.uid), { uid: true, bodyParts: [key] }, { uid: true });
       const raw = got && got.bodyParts?.get(key);
-      if (raw) snippet = clip(oneLine(await partText(part, raw)), SNIPPET);
+      // Cleaned before clipping: preheader padding would otherwise use up the whole snippet.
+      if (raw) snippet = clip(oneLine(cleanText(await partText(part, raw))), SNIPPET);
     }
     const date = toDate(m.envelope?.date) ?? toDate(m.internalDate);
     hits.push({
